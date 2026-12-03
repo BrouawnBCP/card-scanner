@@ -1429,6 +1429,337 @@ function rotate(bmp, deg) {
   return c;
 }
 
+/* ================= binder page (Yu-Gi-Oh): a photo of a whole page of cards ================= */
+/** Cards of a binder page: the cards are lighter than the black pockets. Returns rectangles (source pixels), in reading order. */
+function binderCards(src) {
+  const c = grab(src, 0, 0, src.width, src.height, 360), W = c.width, H = c.height, f = src.width / W;
+  const d = c.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, W, H).data, n = W * H, L = new Uint8Array(n), hist = new Uint32Array(256);
+  for (let i = 0, j = 0; j < n; i += 4, j++) { L[j] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8; hist[L[j]]++; }
+  // Otsu threshold between the dark pockets/fabric and the cards
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let wB = 0, sB = 0, best = 0, thr = 80;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB || wB === n) continue; sB += t * hist[t];
+    const mB = sB / wB, mF = (sum - sB) / (n - wB), v = wB * (n - wB) * (mB - mF) ** 2;
+    if (v > best) { best = v; thr = t; }
+  }
+  // mask in blocks of 4×4 pixels (the average of a block ignores the fabric's grain)
+  const B = 4, bw = Math.floor(W / B), bh = Math.floor(H / B), M = new Uint8Array(bw * bh);
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+    let a = 0; for (let y = 0; y < B; y++) for (let x = 0; x < B; x++) a += L[(by * B + y) * W + bx * B + x];
+    M[by * bw + bx] = a / (B * B) > thr * 0.9 ? 1 : 0;
+  }
+  // runs of a profile above `lim` (a fraction of its maximum), at least `min` long
+  const runs = (p, lim, min) => {
+    const mx = Math.max(...p), out = []; let s = -1;
+    for (let i = 0; i <= p.length; i++) {
+      const on = i < p.length && p[i] > mx * lim;
+      if (on && s < 0) s = i; else if (!on && s >= 0) { if (i - s >= min) out.push([s, i]); s = -1; }
+    }
+    return out;
+  };
+  const rowP = new Array(bh).fill(0); for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) rowP[y] += M[y * bw + x];
+  const out = [];
+  for (const [y0, y1] of runs(rowP, 0.3, Math.max(4, bh * 0.1))) {
+    const colP = new Array(bw).fill(0); for (let x = 0; x < bw; x++) for (let y = y0; y < y1; y++) colP[x] += M[y * bw + x];
+    for (const [x0, x1] of runs(colP, 0.2, Math.max(3, bw * 0.08))) {
+      // tighten on the rows really filled in this column band
+      let ya = y1, yb = y0; for (let y = y0; y < y1; y++) { let s = 0; for (let x = x0; x < x1; x++) s += M[y * bw + x]; if (s > (x1 - x0) * 0.12) { if (y < ya) ya = y; if (y >= yb) yb = y + 1; } }
+      if (yb - ya < 4) continue;
+      out.push({ x: x0 * B * f, y: ya * B * f, w: (x1 - x0) * B * f, h: (yb - ya) * B * f });
+    }
+  }
+  return out.slice(0, 24);
+}
+/** Reads one card of the page (the camera source `cam` is the page): set code, else passcode, plus the 1st Edition mention. */
+async function binderReadCard(r) {
+  const tryRes = (res) => res?.matches.find((x) => !x.unsure) || null;
+  let m = null, unsure = null, where = null; const texts = [];
+  const take = (res, ctx) => { if (!res) return; for (const l of res.lines || []) texts.push(l.text || ""); unsure = unsure || res.matches.find((x) => x.unsure) || null; if (!m && (m = tryRes(res))) where = ctx; };
+  const strip = await readCodeStrip(r);
+  take(strip, strip && { oy: strip.oy, k: strip.k, res: strip });
+  if (!m) {
+    const zx = Math.max(0, r.x + r.w * LOWER.x), zy = Math.max(0, r.y + r.h * LOWER.y);
+    const zw = Math.min(cam.videoWidth - zx, r.w * LOWER.w), zh = Math.min(cam.videoHeight - zy, r.h * LOWER.h);
+    const zone = grab(cam, zx, zy, zw, zh, 1280), k = zone.height / zh, textH = r.h * 0.017 * k;
+    const prefer = (b) => {
+      const cy = (b.y + b.h / 2) / zone.height, cx = (b.x + b.w / 2) / zone.width, wide = b.w / zone.width > 0.5 ? 0.6 : 0;
+      return Math.min(Math.abs(cy - 0.3) + (b.x + b.w > zone.width * 0.7 ? 0 : 0.4), Math.max(0, 0.6 - cy) + (cx < 0.45 ? 0 : 0.5)) + wide;
+    };
+    const res = await readCodes(zone, { textH, prefer, maxLines: 6 });
+    take(res, { oy: zy, k, res });
+  }
+  if (!m) take(await readBottomLeft(r), null);
+  if (!m) { // plan B: the passcode names the card, a piece of the set code tells the print
+    const pc = passcodeIn(texts); if (pc != null) { const f = byPasscode(pc, texts, true); if (f) m = f; }
+  }
+  // The title tells whether the code was read right: a code that is not an exact read, or deduced from the
+  // passcode, is checked against the card named at the top (a digit mistaken for another gives another card).
+  let nameCard = null, doubt = false;
+  const title = !m || m.exact ? null : binderGuessName(await binderReadName(r));
+  if (m && !m.exact) {
+    const cards = candidatesFor(m.key).map((c) => c.card);
+    if (title && !title.alts.some((a) => cards.includes(a.i))) { unsure = null; m = null; nameCard = title; }   // another card: trust the title
+    else if (!title) doubt = true;                                                         // cannot confirm
+    else if (m.plan === "passcode") doubt = true;                                          // right card, print deduced
+  }
+  // no usable code: the title names the card, then any piece of the code read (e.g. "…R007") picks the print
+  if (!m && !unsure && !nameCard) nameCard = binderGuessName(await binderReadName(r));
+  // (line by line, in reading order: the first lines are the code line itself, a later noisy reading may give another number)
+  if (!m && nameCard) find: for (const t of texts) for (const a of nameCard.alts) { const f = byPasscode(a.i, [t], true); if (f) { if (nameCard.en) { f.region = "EN"; f.code = f.key.replace("-", "-EN"); } m = f; nameCard = null; doubt = true; break find; } }
+  // still nothing: the damaged code read ("HEDAR00Z") is compared with the few codes this card really has
+  if (!m && nameCard) for (const a of nameCard.alts) { const f = binderCodeByCard(a.i, texts, nameCard.en); if (f) { m = f; nameCard = null; doubt = true; break; } }
+  let firstEd = false;
+  if (m) {
+    const line = where?.res.lines.find((l) => l.matches.some((x) => x.key === m.key));
+    // "1st Edition" is on the code's own row, to its left (cards up to ~2005), or lower on the left (later cards)
+    const rowY = line && where ? where.oy + line.box.y / where.k : r.y + r.h * 0.6, rowH = line && where ? line.box.h / where.k : r.h * 0.04;
+    firstEd = await binderRowEdition(r, rowY, rowH);
+    if (!firstEd) firstEd = (await readEdition(r, line && where ? where.oy + (line.box.y + line.box.h) / where.k : r.y + r.h * 0.76)).ed === true;
+  }
+  return { m, unsure, firstEd, nameCard, doubt };
+}
+/** Among the codes of card `idx`, the one closest to a damaged reading, if it clearly stands out. */
+function binderCodeByCard(idx, texts, en) {
+  const keys = keysOfCard(idx); if (!keys.length) return null;
+  const reg = en ? "EN" : REGION_OF[settings.lang] || "FR";
+  const us = texts.map((t) => String(t).toUpperCase().replace(/[^A-Z0-9]/g, "")).filter((u) => u.length >= 5 && u.length <= 12 && !/\d{6}/.test(u));
+  const cand = keys.map((k) => {
+    const [p, n] = k.split("-"), s = p + reg + n;
+    return { k, p, n, sim: Math.max(0, ...us.map((u) => 1 - editDist(u, s) / Math.max(u.length, s.length))) };
+  }).sort((a, b) => b.sim - a.sim);
+  if (cand[0].sim < 0.5 || (cand.length > 1 && cand[0].sim - cand[1].sim < 0.15)) return null;
+  return { key: cand[0].k, code: `${cand[0].p}-${reg}${cand[0].n}`, region: reg, unsure: false, exact: false, plan: "passcode" };
+}
+/** "1st Edition" printed on the same row as the set code, at its left. */
+async function binderRowEdition(r, y, h) {
+  try {
+    const x0 = Math.max(0, r.x - r.w * 0.03), w = Math.min(cam.videoWidth - x0, r.w * 0.62);
+    const y0 = Math.max(0, y - h * 0.9), hh = Math.min(cam.videoHeight - y0, h * 2.8);
+    if (w < 20 || hh < 8) return false;
+    const strip = grab(cam, x0, y0, w, hh, 1280);
+    for (const b of (await detectText(strip)).filter((q) => q.w > q.h * 1.8 && q.x < strip.width * 0.6).slice(0, 3)) if (isEditionText(await recognize(strip, b))) return true;
+  } catch (e) { console.warn(e); }
+  return false;
+}
+/** Title lines of a card (top strip): the widest detected lines. */
+async function binderReadName(r) {
+  try {
+    const strip = grab(cam, r.x + r.w * 0.03, r.y + r.h * 0.015, r.w * 0.94, r.h * 0.14, 1280);
+    const boxes = (await detectText(strip)).filter((b) => b.w > b.h * 2).sort((a, b) => b.w - a.w).slice(0, 2);
+    const out = []; for (const b of boxes) out.push(await recognize(strip, b));
+    return out;
+  } catch (e) { console.warn(e); return []; }
+}
+const editDist = (a, b) => {
+  let p = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const q = [i];
+    for (let j = 1; j <= b.length; j++) q[j] = Math.min(p[j] + 1, q[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    p = q;
+  }
+  return p[b.length];
+};
+/** Closest card name to the read title lines (≥ 70 % alike), or null. */
+function binderGuessName(texts) {
+  buildNameIndex();
+  let best = null; const all = [];
+  for (const t of texts) {
+    const f = fold(t); if (f.length < 4) continue;
+    for (const n of nameIdx) for (const [nm, en] of [[n.fr, false], [n.en, true]]) {
+      if (!nm || Math.abs(nm.length - f.length) > Math.max(3, f.length * 0.35)) continue;
+      const sim = 1 - editDist(f, nm) / Math.max(f.length, nm.length);
+      if (sim < 0.7) continue;
+      all.push({ i: n.i, sim });
+      if (!best || sim > best.sim) best = { i: n.i, sim, en: en && n.fr !== n.en, read: t };
+    }
+  }
+  if (!best) return null;
+  // close rivals (a digit apart, "LV1" / "LV5"): the code tells which one
+  const seen = new Set(); best.alts = all.filter((a) => a.sim >= best.sim - 0.05).sort((a, b) => b.sim - a.sim).filter((a) => !seen.has(a.i) && seen.add(a.i)).slice(0, 8);
+  return best;
+}
+const binder = { rows: [], busy: false };
+const BINDER_LAYOUTS = { "3x3": [3, 3], "3x2": [3, 2], "3x1": [3, 1], "4x3": [4, 3], "2x2": [2, 2], "2x1": [2, 1] };
+const BINDER_CELL = 0.74; // width / height of one pocket (a card is 0.686, plus the gap)
+/** Cards of a picture framed on the page: equal cells, the card centred in each. */
+function binderGridRects(src, cols, rows) {
+  const cw = src.width / cols, ch = src.height / rows, out = [];
+  const h = Math.min(ch * 0.97, (cw * 0.97) / 0.686), w = h * 0.686;
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) out.push({ x: i * cw + (cw - w) / 2, y: j * ch + (ch - h) / 2, w, h });
+  return out;
+}
+/** Found rectangles look like cards of one page: card proportions, all about the same size. */
+function binderRectsOk(rects) {
+  if (rects.length < 2) return false;
+  const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1], mw = med(rects.map((r) => r.w)), mh = med(rects.map((r) => r.h));
+  return rects.every((r) => r.w / r.h > 0.55 && r.w / r.h < 0.85 && Math.abs(r.w - mw) < mw * 0.2 && Math.abs(r.h - mh) < mh * 0.2);
+}
+/** Where the video is drawn in its element (object-fit: contain) and the guide rectangle, in screen pixels. */
+function binderGeometry() {
+  const v = $("binderVideo"), r = v.getBoundingClientRect(), [cols, rows] = BINDER_LAYOUTS[settings.binderLayout] || BINDER_LAYOUTS["3x3"];
+  const vw = v.videoWidth || 1, vh = v.videoHeight || 1, sc = Math.min(r.width / vw, r.height / vh);
+  const dw = vw * sc, dh = vh * sc, dx = r.left + (r.width - dw) / 2, dy = r.top + (r.height - dh) / 2;
+  const aspect = (cols * BINDER_CELL) / rows, maxW = dw * 0.94, maxH = dh * 0.86;
+  const gw = Math.min(maxW, maxH * aspect), gh = gw / aspect;
+  return { sc, dx, dy, gx: dx + (dw - gw) / 2, gy: dy + (dh - gh) / 2 + dh * 0.02, gw, gh, cols, rows };
+}
+function drawBinderGuide() {
+  const g = binderGeometry(), el = $("binderGuide");
+  el.style.left = g.gx + "px"; el.style.top = g.gy + "px"; el.style.width = g.gw + "px"; el.style.height = g.gh + "px";
+  el.innerHTML = "";
+  for (let i = 1; i < g.cols; i++) el.insertAdjacentHTML("beforeend", `<i class="v" style="left:${(i * 100) / g.cols}%"></i>`);
+  for (let j = 1; j < g.rows; j++) el.insertAdjacentHTML("beforeend", `<i class="h" style="top:${(j * 100) / g.rows}%"></i>`);
+}
+function setBinderLayout(v) {
+  if (!BINDER_LAYOUTS[v]) v = "3x3";
+  settings.binderLayout = v; store.set("cs-settings", settings);
+  $("binderLayout").value = v; $("binderLayout2").value = v;
+  if (!$("binderCam").hidden) drawBinderGuide();
+}
+$("binderLayout").addEventListener("change", (e) => setBinderLayout(e.target.value));
+$("binderLayout2").addEventListener("change", (e) => setBinderLayout(e.target.value));
+window.addEventListener("resize", () => { if (!$("binderCam").hidden) drawBinderGuide(); });
+setBinderLayout(settings.binderLayout);
+/** Prints of a card (all sets), sorted by set. */
+const binderPrints = (i) => { buildNameIndex(); return (cardPrints.get(i) || []).slice().sort((a, b) => a.set.localeCompare(b.set, "fr")); };
+const binderOpen = (on) => { $("binderSheet").hidden = !on; };
+function binderRender(progress) {
+  const body = $("binderBody"), read = binder.rows.filter((x) => x.item).length, add = $("binderAdd");
+  const head = progress != null
+    ? `<div class="b-prog"><i style="width:${Math.round(progress * 100)}%"></i></div><p class="muted small">Lecture des cartes… ${read} reconnue${read > 1 ? "s" : ""} sur ${binder.rows.length}</p>`
+    : `<p class="muted small">${binder.rows.length} carte${binder.rows.length > 1 ? "s" : ""} détectée${binder.rows.length > 1 ? "s" : ""}, ${read} reconnue${read > 1 ? "s" : ""}. Vérifie, corrige, puis ajoute.</p>`;
+  body.innerHTML = head + binder.rows.map((x, i) => {
+    const it = x.item, img = `<img src="${x.thumb}" alt="">`;
+    if (!it && x.nameCard) {
+      const [en, fr] = DATA.cards[x.nameCard.i], reg = x.nameCard.en ? "EN" : REGION_OF[settings.lang] || "FR";
+      const prints = binderPrints(x.nameCard.i);
+      return `<div class="b-row bad" data-i="${i}">${img}<div class="b-info"><strong>${esc((x.nameCard.en ? en : fr) || en)}</strong><span class="muted small">Code illisible : nom reconnu, choisis la version</span><select class="b-ver"><option value="">Version ?</option>${prints.map((p, j) => `<option value="${j}">${esc(p.key.replace("-", "-" + reg))} · ${esc(p.set)} · ${esc(p.rarity)}</option>`).join("")}</select><input type="text" class="b-code" placeholder="ou saisis le code" autocapitalize="characters" autocomplete="off"></div></div>`;
+    }
+    if (!it) return `<div class="b-row bad" data-i="${i}">${img}<div class="b-info"><strong>Code non lu</strong><input type="text" class="b-code" placeholder="Saisis le code, ex. LON-FR035" autocapitalize="characters" autocomplete="off"></div></div>`;
+    const rars = [...new Map(it.cands.map((c, j) => [c.rarity, j])).entries()];
+    const sel = it.cands.length > 1 ? `<select class="b-rar" aria-label="Rareté"><option value="">Rareté ?</option>${rars.map(([r, j]) => `<option value="${j}"${it.rarity === r ? " selected" : ""}>${esc(r)}</option>`).join("")}</select>` : `<span class="muted small">${esc(it.rarity || "")}</span>`;
+    return `<div class="b-row${x.unsure ? " bad" : ""}" data-i="${i}"><input type="checkbox" class="b-on" ${x.on ? "checked" : ""} aria-label="Ajouter"> ${img}<div class="b-info"><strong>${esc(it.nameFR)}</strong><span class="code small">${esc(it.code)}${x.unsure ? " · à vérifier" : ""}</span>${sel}<label class="small"><input type="checkbox" class="b-ed" ${it.firstEd ? "checked" : ""}> 1re édition</label></div></div>`;
+  }).join("");
+  const n = binder.rows.filter((x) => x.item && x.on).length;
+  add.hidden = progress != null; add.disabled = !n; add.textContent = n ? `Ajouter ${n} carte${n > 1 ? "s" : ""}` : "Rien à ajouter";
+}
+async function scanBinderPages(files) {
+  if (binder.busy || !files.length) return;
+  if (!DATA) { toast("La base de cartes charge encore…"); return; }
+  if (scanning) pauseScan();
+  binder.busy = true; binder.rows = []; binderOpen(true); binderRender(0);
+  const keep = cam;
+  try {
+    for (const item of files) {
+      const file = item.canvas || item;
+      // an <img> applies the photo's rotation (EXIF) in every browser; createImageBitmap does not always in Safari
+      let bmp = file, url = null;
+      if (!(file instanceof HTMLCanvasElement)) {
+        url = URL.createObjectURL(file); bmp = new Image(); bmp.src = url;
+        try { await bmp.decode(); } catch { bmp = await createImageBitmap(file); }
+      }
+      const bw = bmp.naturalWidth || bmp.width, bh = bmp.naturalHeight || bmp.height, s = Math.min(1, 4000 / Math.max(bw, bh));
+      let src = document.createElement("canvas"); src.width = Math.round(bw * s); src.height = Math.round(bh * s);
+      src.getContext("2d").drawImage(bmp, 0, 0, src.width, src.height);
+      // cards are found on the reduced copy (fast); the letters are read on the full-size picture (the code is tiny)
+      const full = bmp, F = bw / src.width;
+      for (const [k, v] of [["videoWidth", bw], ["videoHeight", bh]]) Object.defineProperty(full, k, { value: v, configurable: true });
+      const [gc, gr] = item.grid || BINDER_LAYOUTS[settings.binderLayout] || BINDER_LAYOUTS["3x3"];
+      // framed with the guide: the page fills the picture, cut it in equal cells. Imported photo: try to find the cards, else cut in cells too.
+      let rects = item.grid ? binderGridRects(src, gc, gr) : binderCards(src);
+      if (!item.grid && (rects.length !== gc * gr || !binderRectsOk(rects))) rects = binderGridRects(src, gc, gr);
+      if (!rects.length) { toast("Aucune carte repérée sur cette photo"); continue; }
+      cam = full;
+      const base = binder.rows.length;
+      rects.forEach((r) => binder.rows.push({ r, thumb: grab(src, r.x, r.y, r.w, r.h, 140).toDataURL("image/jpeg", 0.7), item: null, on: true }));
+      for (let i = 0; i < rects.length; i++) {
+        binderRender((i / rects.length));
+        const r0 = rects[i], R = { x: r0.x * F, y: r0.y * F, w: r0.w * F, h: r0.h * F };
+        let got = await binderReadCard(R);
+        if (!got.m && !got.unsure && !got.nameCard) { // not found: look again on a slightly larger area (the cell may be a bit off)
+          const e = 0.08; got = await binderReadCard({ x: Math.max(0, R.x - R.w * e), y: Math.max(0, R.y - R.h * e), w: Math.min(bw, R.w * (1 + 2 * e)), h: Math.min(bh, R.h * (1 + 2 * e)) });
+        }
+        const { m, unsure, firstEd, nameCard, doubt } = got;
+        const row = binder.rows[base + i], pick = m || unsure;
+        if (pick) { row.item = makeItem(pick, { firstEd }); row.unsure = !m || !!doubt; row.on = !!m && !doubt; }
+        else if (nameCard) { row.nameCard = nameCard; row.on = false; }
+      }
+      if (url) URL.revokeObjectURL(url);
+    }
+  } catch (e) { console.warn(e); toast("Cette photo n'a pas pu être analysée"); }
+  finally { cam = keep; binder.busy = false; }
+  if (!binder.rows.length) { binderOpen(false); return; }
+  binderRender();
+}
+/* ----- binder page camera: a dedicated full-screen camera asking for the highest resolution (like the scanner's 4K stream) ----- */
+let binderStream = null;
+function closeBinderCam() {
+  binderStream?.getTracks().forEach((t) => t.stop()); binderStream = null;
+  $("binderVideo").srcObject = null; $("binderCam").hidden = true;
+}
+async function openBinderCam() {
+  if (!DATA) { toast("La base de cartes charge encore…"); return; }
+  if (binder.busy) return;
+  if (scanning || stream) stopCamera(true); // one camera at a time
+  $("binderCam").hidden = false; $("binderCamInfo").textContent = "Ouverture de la caméra…";
+  try {
+    binderStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 4032 }, height: { ideal: 3024 } } });
+    const v = $("binderVideo"); v.srcObject = binderStream; await v.play();
+    const tr = binderStream.getVideoTracks()[0];
+    try { if (tr.getCapabilities?.().focusMode?.includes("continuous")) await tr.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
+    await waitForVideo(v);
+    drawBinderGuide();
+    $("binderCamInfo").textContent = `Aligne les cartes sur la grille, à plat, sans reflet · ${v.videoWidth}×${v.videoHeight}`;
+  } catch (e) {
+    console.warn(e); closeBinderCam();
+    toast(e && e.name === "NotAllowedError" ? "Accès à la caméra refusé (Réglages › Safari › Caméra)" : "La caméra ne répond pas");
+  }
+}
+const waitForVideo = async (v) => { for (let i = 0; i < 40 && !v.videoWidth; i++) await sleep(50); };
+$("binderCamBtn").addEventListener("click", openBinderCam);
+$("binderCamClose").addEventListener("click", closeBinderCam);
+$("binderShot").addEventListener("click", async () => {
+  const v = $("binderVideo"); if (!binderStream || !v.videoWidth) return;
+  // keep only what is inside the guide, at full camera resolution
+  const g = binderGeometry(), sx = Math.max(0, (g.gx - g.dx) / g.sc), sy = Math.max(0, (g.gy - g.dy) / g.sc);
+  const sw = Math.min(v.videoWidth - sx, g.gw / g.sc), sh = Math.min(v.videoHeight - sy, g.gh / g.sc);
+  const shot = document.createElement("canvas"); shot.width = Math.round(sw); shot.height = Math.round(sh);
+  shot.getContext("2d").drawImage(v, sx, sy, sw, sh, 0, 0, shot.width, shot.height);
+  closeBinderCam();
+  scanBinderPages([{ canvas: shot, grid: [g.cols, g.rows] }]);
+});
+$("binderInput").addEventListener("change", (e) => { const fs = [...e.target.files]; e.target.value = ""; scanBinderPages(fs); });
+$("binderClose").addEventListener("click", () => { if (!binder.busy) binderOpen(false); });
+$("binderBody").addEventListener("change", (e) => {
+  const row = e.target.closest("[data-i]"), x = row && binder.rows[row.dataset.i]; if (!x) return;
+  if (e.target.classList.contains("b-on")) x.on = e.target.checked;
+  else if (e.target.classList.contains("b-ed")) x.item.firstEd = e.target.checked;
+  else if (e.target.classList.contains("b-rar")) { if (e.target.value !== "") applyCandidate(x.item, x.item.cands[+e.target.value]); }
+  else if (e.target.classList.contains("b-ver")) {
+    if (e.target.value === "") return;
+    const nc = x.nameCard, p = binderPrints(nc.i)[+e.target.value], reg = nc.en ? "EN" : REGION_OF[settings.lang] || "FR";
+    const it = makeItem({ key: p.key, code: p.key.replace("-", "-" + reg), region: reg });
+    const c = it.cands.find((q) => q.rarity === p.rarity && q.card === nc.i) || it.cands.find((q) => q.rarity === p.rarity);
+    if (c) applyCandidate(it, c);
+    x.item = it; x.on = true; x.unsure = false; binderRender();
+    return;
+  }
+  else if (e.target.classList.contains("b-code")) {
+    const m = matchManual(e.target.value);
+    if (!m || !DATA.prints[m.key]) { toast("Code inconnu"); return; }
+    x.item = makeItem(m); x.on = true; x.unsure = false; binderRender();
+    return;
+  }
+  const n = binder.rows.filter((q) => q.item && q.on).length; $("binderAdd").disabled = !n; $("binderAdd").textContent = n ? `Ajouter ${n} carte${n > 1 ? "s" : ""}` : "Rien à ajouter";
+});
+$("binderAdd").addEventListener("click", () => {
+  const list = binder.rows.filter((x) => x.item && x.on);
+  for (const x of list) commit(x.item, "binder");
+  binderOpen(false); binder.rows = [];
+  toast(`${list.length} carte${list.length > 1 ? "s" : ""} ajoutée${list.length > 1 ? "s" : ""}`);
+});
+
 /* ================= list operations ================= */
 const mergeKey = (it) => [gameOf(it), it.key, it.rarity, it.lang, it.firstEd, it.condition, it.comment].join("|");
 /** Merging two lines keeps the pictures of both. */
@@ -2504,6 +2835,7 @@ function renderGame() {
   $("gameMode").querySelectorAll(".seg").forEach((b) => b.classList.toggle("on", b.dataset.game === game));
   $("manualCode").placeholder = game === "rb" ? "Code, ex. VEN-136a" : game === "op" ? "Code, ex. OP12-118" : game === "pk" ? "Numéro, ex. 21/149 ou PBL 071" : "Code ou nom de carte";
   $("sealedWrap").hidden = !SEALED_GAMES.includes(game);
+  $("binderBtn").hidden = game !== "ygo";
   $("sealedSummary").textContent = `Ajouter un produit scellé ${GAME_NAME[game] || ""}`;
   $("sealedQuery").placeholder = game === "op" ? "Ex. display OP-05, starter deck" : "Ex. display règne de glace, ETB 151";
   if (SEALED_GAMES.includes(game) && $("sealedWrap").open) ensureSealed(game);
@@ -3188,6 +3520,6 @@ bindSettings(); renderList(); renderSessionBar(); renderLast(); renderAccount();
 if (!sb) route();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 window.__cs = { // debug helpers
-  enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
+  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
   async testStream(s) { stream = s; video.srcObject = s; await video.play(); await getEngine(); scanning = wantScan = true; reads = []; changed = true; loop(); },
 };

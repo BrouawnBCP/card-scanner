@@ -13,8 +13,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=68">
-<link rel="stylesheet" href="theme-galaxy.css?v=68">
+<link rel="stylesheet" href="style.css?v=78">
+<link rel="stylesheet" href="theme-galaxy.css?v=78">
 </head>
 <body>
 
@@ -157,7 +157,6 @@
         <button class="seg" data-cam="photo" type="button"><svg class="ico sm"><use href="#i-camera"/></svg> Photo</button>
       </div>
     </div>
-
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay></video>
       <div class="guide" id="guide" aria-hidden="true">
@@ -194,6 +193,17 @@
       </div>
     </div>
     </div><!-- /scan-screen -->
+
+    <div class="binder-bar" id="binderBtn">
+      <select id="binderLayout" class="binder-layout" aria-label="Disposition des cartes (colonnes × rangées)">
+        <option value="3x3">3×3</option><option value="3x2">3×2</option><option value="3x1">3×1</option><option value="4x3">4×3</option><option value="2x2">2×2</option><option value="2x1">2×1</option>
+      </select>
+      <button class="btn small" type="button" id="binderCamBtn" title="Photographier une page de classeur ou une rangée (jusqu'à 12 cartes d'un coup)"><svg class="ico sm"><use href="#i-camera"/></svg> Page de classeur</button>
+      <label class="btn small ghost-btn" title="Importer une photo de page de classeur">
+        <svg class="ico sm"><use href="#i-image"/></svg> Importer
+        <input type="file" id="binderInput" accept="image/*" multiple hidden>
+      </label>
+    </div>
 
     <div class="last" id="last" hidden></div>
 
@@ -454,6 +464,31 @@
   </div>
 </div>
 
+<div class="binder-cam" id="binderCam" hidden>
+  <video id="binderVideo" playsinline muted autoplay></video>
+  <div class="binder-guide" id="binderGuide" aria-hidden="true"></div>
+  <div class="binder-cam-top">
+    <select id="binderLayout2" class="binder-layout" aria-label="Disposition des cartes">
+      <option value="3x3">3×3</option><option value="3x2">3×2</option><option value="3x1">3×1</option><option value="4x3">4×3</option><option value="2x2">2×2</option><option value="2x1">2×1</option>
+    </select>
+    <div id="binderCamInfo" class="small">Aligne les cartes sur la grille, à plat, sans reflet</div>
+  </div>
+  <div class="binder-cam-bar">
+    <button class="btn small" type="button" id="binderCamClose">Annuler</button>
+    <button class="shutter" type="button" id="binderShot" aria-label="Prendre la photo"><span></span></button>
+    <span style="width:84px"></span>
+  </div>
+</div>
+
+<div class="sheet" id="binderSheet" hidden>
+  <div class="sheet-card" role="dialog" aria-labelledby="binderTitle">
+    <div class="grabber" aria-hidden="true"></div>
+    <header><h2 id="binderTitle">Page de classeur</h2><button class="btn small" type="button" id="binderClose">Fermer</button></header>
+    <div id="binderBody" class="bulk-body"></div>
+    <button class="btn primary" type="button" id="binderAdd" hidden>Ajouter</button>
+  </div>
+</div>
+
 <div class="sheet" id="bulkSheet" hidden>
   <div class="sheet-card" role="dialog" aria-labelledby="bulkTitle">
     <div class="grabber" aria-hidden="true"></div>
@@ -484,6 +519,6 @@
 
 <script src="vendor/ort/ort.min.js"></script>
 <script src="vendor/supabase/supabase.js"></script>
-<script type="module" src="app.js?v=68"></script>
+<script type="module" src="app.js?v=78"></script>
 </body>
 </html>
