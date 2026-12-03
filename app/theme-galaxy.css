@@ -24,7 +24,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
     radial-gradient(45% 35% at 85% 95%,rgba(255,123,61,.16),transparent 70%),
     var(--bg)}
 /* glass panels */
-.panel,.tile,.stat,.sync-pill,.session-chip,.row,.segmented{background:var(--surface);border-color:var(--line);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.panel,.tile,.stat,.sync-pill,.session-chip,.row,.segmented{background:var(--surface);border-color:var(--line)} /* no backdrop blur here: it made every list row repaint slowly on phones */
 .panel{box-shadow:0 0 0 1px rgba(255,255,255,.02) inset,0 20px 40px -30px rgba(59,107,255,.5)}
 .page-title,.brand h1{letter-spacing:.01em;background:linear-gradient(90deg,#fff,#cfe6ff 55%,#ffd2bd);-webkit-background-clip:text;background-clip:text;color:transparent}
 /* buttons: neon gradient with a soft glow */

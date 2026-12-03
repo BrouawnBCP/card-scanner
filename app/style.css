@@ -25,6 +25,7 @@ main{padding-top:env(safe-area-inset-top,0px);padding-bottom:calc(var(--tabs-h) 
 /* ----- controls ----- */
 button,.btn{font:600 15px/1 var(--f-body);color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:var(--r-md);padding:12px 16px;min-height:46px;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;transition:transform .12s,background .15s,border-color .15s}
 button:active,.btn:active{transform:scale(.97)}
+button,.btn,.tab,[data-go],.row{touch-action:manipulation;-webkit-tap-highlight-color:transparent} /* no double-tap-zoom wait before a tap registers */
 button:disabled{opacity:.45;cursor:default;transform:none}
 .btn.primary{background:var(--gold);border-color:var(--gold);color:var(--gold-ink)}
 .btn.small{min-height:36px;padding:8px 12px;font-size:14px;border-radius:var(--r-sm)}

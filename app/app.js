@@ -447,12 +447,17 @@ function getEngine() {
     engineP = (async () => {
       ort.env.wasm.wasmPaths = new URL("vendor/ort/", location.href).href;
       ort.env.wasm.numThreads = 1;
+      // run the neural networks in a background worker: inference used to freeze the page (buttons, menus)
+      ort.env.wasm.proxy = true;
       const opt = { executionProviders: ["wasm"], graphOptimizationLevel: "all" };
-      const [det, rec, keysTxt] = await Promise.all([
+      const load = () => Promise.all([
         ort.InferenceSession.create("vendor/paddle/det.onnx", opt),
         ort.InferenceSession.create("vendor/paddle/rec.onnx", opt),
         fetch("vendor/paddle/keys.txt").then((r) => r.text()),
       ]);
+      let det, rec, keysTxt;
+      try { [det, rec, keysTxt] = await load(); }
+      catch (e) { console.warn("worker OCR indisponible, retour au thread principal", e); ort.env.wasm.proxy = false; [det, rec, keysTxt] = await load(); }
       const keys = keysTxt.split(/\r?\n/); if (keys.at(-1) === "") keys.pop(); keys.push(" ");
       return { det, rec, keys };
     })().catch((e) => { engineP = null; throw e; });
