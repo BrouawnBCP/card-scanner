@@ -153,10 +153,6 @@
         <button class="seg" data-game="op" type="button" aria-label="One Piece" title="One Piece"><img class="game-ico op" src="icons/games/onepiece.png" alt="" width="24" height="24"></button>
         <button class="seg" data-game="pk" type="button" aria-label="Pokémon" title="Pokémon"><svg class="game-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5" fill="#fff" stroke="#1b1b1b" stroke-width="1.5"/><path d="M1.5 12a10.5 10.5 0 0 1 21 0z" fill="#e3350d" stroke="#1b1b1b" stroke-width="1.5"/><path d="M1.5 12h21" stroke="#1b1b1b" stroke-width="2"/><circle cx="12" cy="12" r="3.2" fill="#fff" stroke="#1b1b1b" stroke-width="1.8"/></svg></button>
       </div>
-      <div class="segmented cam-mode" id="camMode" role="tablist" aria-label="Mode de la caméra">
-        <button class="seg on" data-cam="scan" type="button"><svg class="ico sm"><use href="#i-scan"/></svg> Scan</button>
-        <button class="seg" data-cam="photo" type="button"><svg class="ico sm"><use href="#i-camera"/></svg> Photo</button>
-      </div>
       <button class="chip foil-btn" id="foilBtn" type="button" aria-pressed="false" title="Compter les cartes scannées comme Foil" hidden>Foil</button>
     </div>
     <div class="stage" id="stage">
@@ -165,7 +161,7 @@
         <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
         <span class="scanline"></span>
       </div>
-      <div class="status" id="status" role="status">Appuie sur le bouton pour lancer la caméra</div>
+      <div class="status" id="status" role="status">Démarrage de la caméra…</div>
       <div class="snap" id="snap" aria-hidden="true"></div>
       <div class="scan-hint" id="scanHint" role="status" aria-live="polite" hidden></div>
       <div class="vpick" id="pick" hidden></div>
@@ -184,7 +180,11 @@
       <button id="torchBtn" class="round-btn torch" aria-pressed="false" aria-label="Flash" disabled>
         <svg class="ico"><use href="#i-flash"/></svg>
       </button>
-      <button id="startBtn" class="shutter" aria-label="Démarrer le scan"><span></span></button>
+      <div class="segmented cam-mode" id="camMode" role="tablist" aria-label="Mode de la caméra">
+        <button class="seg on" data-cam="scan" type="button"><svg class="ico sm"><use href="#i-scan"/></svg> Scan</button>
+        <button class="seg" data-cam="photo" type="button"><svg class="ico sm"><use href="#i-camera"/></svg> Photo</button>
+      </div>
+      <button id="startBtn" class="shutter" aria-label="Démarrer le scan" hidden><span></span></button>
       <label class="round-btn" id="importPhotoBtn" aria-label="Analyser une photo" title="Analyser une photo">
         <svg class="ico"><use href="#i-image"/></svg>
         <input type="file" id="photoInput" accept="image/*" hidden>

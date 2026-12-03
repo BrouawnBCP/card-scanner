@@ -657,6 +657,30 @@ body:has(#view-scan:not([hidden])) .toast{bottom:auto;top:calc(var(--safe-t) + 1
 #view-scan .last .muted,#view-scan .last .meta,#view-scan .last .eyebrow{color:rgba(255,255,255,.75)}
 #view-scan .last .chip{background:rgba(255,255,255,.12);border-color:var(--glass-line);color:#fff}
 #view-scan .last .chip.on{background:var(--gold-soft);border-color:var(--gold);color:var(--gold)}
+/* --- version épurée : moins d'éléments, tout en transparence, plus de bandes d'ombre --- */
+#view-scan .guide{box-shadow:none}
+#view-scan .topbar{gap:8px}
+#view-scan .icon-btn{width:40px;min-width:40px;height:40px;min-height:40px;background:rgba(10,12,18,.28);border-color:transparent}
+#view-scan .session-chip{min-height:40px;padding:6px 8px 6px 12px;gap:8px;background:rgba(10,12,18,.28);border-color:transparent}
+#view-scan .session-chip .sc-name{white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;font-size:13px;font-weight:600}
+#view-scan .session-chip .sc-dot{box-shadow:none}
+#view-scan .session-chip > .ico{display:none}
+#view-scan .scan-modes{top:calc(var(--safe-t) + 60px);justify-content:space-between}
+#view-scan .scan-modes .game-mode{background:rgba(10,12,18,.28);border-color:transparent}
+#view-scan .scan-modes .game-mode .seg{width:38px;min-height:34px}
+#view-scan .scan-modes .foil-btn{min-height:40px;background:rgba(10,12,18,.28);border-color:transparent}
+#view-scan .scan-modes .foil-btn.on{background:var(--gold-soft);border-color:var(--gold)}
+#view-scan .status{top:calc(var(--safe-t) + 112px);background:transparent;border:0;font-size:12px;font-weight:600;padding:0;color:rgba(255,255,255,.85)}
+#view-scan .stage:has(.scan-hint:not([hidden])) .status{display:none}
+#view-scan .scan-hint{top:calc(var(--safe-t) + 108px);left:50%;right:auto;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);padding:7px 14px;border-radius:999px;background:rgba(36,22,6,.6)}
+#view-scan .scan-hint .hint-ico,#view-scan .scan-hint span{display:none}
+#view-scan .controls{justify-content:space-between;gap:12px;margin-bottom:0}
+#view-scan #camMode{flex:none;background:rgba(10,12,18,.28);border-color:transparent}
+#view-scan #camMode .seg{font-weight:600;min-height:32px}
+#view-scan #camMode .seg.on{background:rgba(255,255,255,.18)}
+#view-scan .manual-wrap{background:rgba(10,12,18,.28);border-color:transparent}
+#view-scan .manual-wrap summary{min-height:40px;font-size:13px;justify-content:center}
+#view-scan .round-btn{background:rgba(10,12,18,.28);border-color:rgba(255,255,255,.2)}
 .scan-screen:has(.stage.photo-mode) .shutter span{background:#fff;width:58px;height:58px;border-radius:50%}
 .scan-screen:has(.stage.photo-mode) .shutter.on span{width:26px;height:26px;border-radius:7px;background:var(--bad)}
 .item.flash{animation:itemFlash 1.6s ease}

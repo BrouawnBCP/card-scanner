@@ -603,8 +603,8 @@ async function startCamera() {
     console.warn(e);
     stopCamera(false);
     setStatus(e && e.name === "NotAllowedError"
-      ? "Accès à la caméra refusé. Autorise-le dans Réglages › Safari › Caméra."
-      : "La caméra ne répond pas. Appuie sur le bouton pour réessayer.");
+      ? "Accès à la caméra refusé. Autorise-le dans Réglages › Safari › Caméra, puis touche ici."
+      : "La caméra ne répond pas. Touche ici pour réessayer.");
     starting = false; return;
   }
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
@@ -631,7 +631,7 @@ async function openCamera() {
   const visual = visualOn(); // the visual fallback reads a 1920 px stream (a 4K copy per frame is too heavy on iPhone)
   stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: visual ? 1920 : 3840 }, height: { ideal: visual ? 1920 : 2160 } } });
   torchOn = false;
-  stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (scanning) { stopCamera(true); setStatus("La caméra a été coupée. Appuie sur le bouton pour la relancer."); } });
+  stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (scanning) { stopCamera(true); setStatus("La caméra a été coupée. Touche ici pour la relancer."); } });
   video.srcObject = stream;
   await video.play();
   await waitForFrames();
@@ -2804,7 +2804,7 @@ function showView(v, keepList = false) {
   else if (v !== "scan" && visualWarmup) releaseVisualScanner();
   if (v === "scan") warmVisualScanner();
   if (v === "photos") renderPhotos();
-  if (v === "scan" && wantScan && !scanning) startCamera();
+  if (v === "scan") autoStartCamera(); // the camera starts by itself when the Scanner opens
   if (v === "home") renderHome();
   if (v === "list") { if (keepList) setListHub(false); else setListHub(true); growTitle(); }
   fitText();
@@ -2839,6 +2839,15 @@ document.addEventListener("visibilitychange", () => {
 $("startBtn").addEventListener("click", () => {
   scanning ? stopCamera() : startCamera();
 });
+function autoStartCamera() {
+  if (view !== "scan" || scanning || starting) return;
+  if (!DATA) { setTimeout(autoStartCamera, 500); return; } // card database still loading
+  startCamera();
+}
+// the audio context cannot start without a touch (iPhone): resume it on the first one
+document.addEventListener("pointerdown", () => audioCtx?.resume?.(), { passive: true });
+// camera refused or lost: touching the status line tries again
+$("status").addEventListener("click", () => { if (!scanning && !starting && view === "scan") startCamera(); });
 
 /* ================= photo mode: pictures of cards for listings ================= */
 function renderGame() {
@@ -2866,7 +2875,7 @@ $("gameMode").addEventListener("click", (e) => {
   reads = []; last = null; changed = true; failStreak = 0; showHint(null);
   renderGame();
   toast(`Jeu : ${GAME_NAME[game]}`);
-  if (!scanning) setStatus(`${GAME_NAME[game]} — appuie sur le bouton pour lancer la caméra`);
+  if (!scanning) setStatus(`${GAME_NAME[game]} — touche ici pour lancer la caméra`);
 });
 let camMode = settings.camMode === "photo" ? "photo" : "scan";
 function renderCamMode() {
@@ -2876,14 +2885,14 @@ function renderCamMode() {
   $("galleryBtn").hidden = camMode !== "photo";
 }
 function enterPhotoMode() {
-  setStatus(scanning ? "Mode photo : chaque carte reconnue est photographiée et ajoutée" : "Mode photo : appuie sur le bouton pour lancer le scan avec photos");
+  setStatus(scanning ? "Mode photo : chaque carte reconnue est photographiée et ajoutée" : "Mode photo : touche ici pour lancer la caméra");
 }
 $("camMode").addEventListener("click", (e) => {
   const b = e.target.closest("[data-cam]"); if (!b || b.dataset.cam === camMode) return;
   camMode = b.dataset.cam; settings.camMode = camMode; store.set("cs-settings", settings);
   renderCamMode();
   if (camMode === "photo") enterPhotoMode();
-  else setStatus(scanning ? "Place une carte dans le cadre" : "Appuie sur le bouton pour lancer la caméra");
+  else setStatus(scanning ? "Place une carte dans le cadre" : "Touche ici pour lancer la caméra");
 });
 let photoCache = null; // [{id, createdAt, thumb, blob, w, h, code, name, key}]
 async function loadPhotos() {
