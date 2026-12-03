@@ -515,6 +515,8 @@ textarea.title-input{display:block;width:100%;resize:none;overflow:hidden;color:
 .scan-modes .game-mode{flex:0 0 auto}
 .scan-modes .game-mode .seg{flex:0 0 auto;width:52px;padding:6px}
 .scan-modes #camMode{flex:1}
+.scan-modes .foil-btn{flex:0 0 auto;justify-content:center}
+.scan-modes .foil-btn[hidden]{display:none}
 .game-ico{width:24px;height:24px;display:block;flex:none;object-fit:contain}
 .game-ico.ygo{width:18px;height:26px;border-radius:2px;overflow:hidden;position:relative;box-shadow:0 0 0 1px rgba(255,170,60,.5)}
 /* the picture is the card back on a grey square: a real image (more reliable than a CSS background on iPhone), shifted so only the card shows */
@@ -619,6 +621,44 @@ textarea.title-input{display:block;width:100%;resize:none;overflow:hidden;color:
 .list-back{display:flex;align-items:center;gap:10px}
 .list-back-title{font:700 17px var(--f-body)}
 .back-chev{transform:rotate(180deg)}
+
+/* ===== Scanner plein écran : la caméra remplit l'écran, les boutons flottent en transparence ===== */
+:root{--safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);--glass:rgba(10,12,18,.42);--glass-line:rgba(255,255,255,.16)}
+body:has(#view-scan:not([hidden])) #tabs{display:none}
+body:has(#view-scan:not([hidden])) main{padding:0;max-width:none}
+body:has(#view-scan:not([hidden])) .toast{bottom:auto;top:calc(var(--safe-t) + 128px)}
+#view-scan{padding:0;gap:0}
+#view-scan .scan-screen{position:fixed;inset:0;z-index:30;display:block;height:auto;gap:0;background:#000}
+#view-scan .stage{position:absolute;inset:0;height:auto;min-height:0;border-radius:0;box-shadow:none}
+#view-scan .guide{top:46%;margin-top:0;height:min(calc(100cqh - 340px),105cqw)}
+#view-scan .topbar{position:absolute;z-index:4;left:12px;right:12px;top:calc(var(--safe-t) + 10px)}
+#view-scan .scan-modes{position:absolute;z-index:4;left:12px;right:12px;top:calc(var(--safe-t) + 66px)}
+#view-scan .icon-btn,#view-scan .session-chip,#view-scan .segmented,#view-scan .foil-btn,#view-scan .round-btn,#view-scan .status,#view-scan .binder-bar .btn,#view-scan .manual-wrap{background:var(--glass);border-color:var(--glass-line);color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.5)}
+#view-scan .scan-modes{gap:6px}
+#view-scan #camMode{min-width:0}
+#view-scan #camMode .seg{padding:6px 8px;font-size:13px}
+#view-scan #camMode .ico{display:none}
+#view-scan .scan-modes .game-mode .seg{width:40px;padding:6px 2px}
+#view-scan .scan-modes .foil-btn{padding:0 12px;min-height:46px}
+#view-scan .seg{color:rgba(255,255,255,.78)}
+#view-scan .seg.on{background:rgba(255,255,255,.2);color:#fff;box-shadow:none}
+#view-scan .foil-btn.on{background:var(--gold-soft);border-color:var(--gold);color:var(--gold)}
+#view-scan .session-chip .ico{color:rgba(255,255,255,.7)}
+#view-scan .status{top:calc(var(--safe-t) + 122px)}
+#view-scan .scan-hint{top:calc(var(--safe-t) + 166px)}
+#view-scan .debug{bottom:auto;top:calc(var(--safe-t) + 170px);max-height:34%}
+#view-scan .scan-bottom{position:absolute;z-index:4;left:0;right:0;bottom:0;display:flex;flex-direction:column;gap:10px;padding:0 12px calc(var(--safe-b) + 12px);pointer-events:none}
+#view-scan .scan-bottom > *{pointer-events:auto}
+#view-scan .controls{position:static;gap:34px;margin-bottom:2px}
+#view-scan .manual-wrap summary{color:rgba(255,255,255,.85)}
+#view-scan .binder-bar{margin:0}
+#view-scan .last{background:var(--glass);border-color:var(--glass-line);border-radius:22px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.45)}
+#view-scan .last::before{display:none}
+#view-scan .last .muted,#view-scan .last .meta,#view-scan .last .eyebrow{color:rgba(255,255,255,.75)}
+#view-scan .last .chip{background:rgba(255,255,255,.12);border-color:var(--glass-line);color:#fff}
+#view-scan .last .chip.on{background:var(--gold-soft);border-color:var(--gold);color:var(--gold)}
+.scan-screen:has(.stage.photo-mode) .shutter span{background:#fff;width:58px;height:58px;border-radius:50%}
+.scan-screen:has(.stage.photo-mode) .shutter.on span{width:26px;height:26px;border-radius:7px;background:var(--bad)}
 .item.flash{animation:itemFlash 1.6s ease}
 @keyframes itemFlash{0%,40%{border-color:var(--gold);box-shadow:0 0 0 2px var(--gold)}100%{box-shadow:0 0 0 0 transparent}}
 

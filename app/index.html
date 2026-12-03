@@ -134,6 +134,7 @@
   <section id="view-scan" class="view" hidden>
     <div class="scan-screen">
     <div class="topbar">
+      <button class="icon-btn" id="scanBackBtn" type="button" aria-label="Retour à l'accueil" title="Accueil"><svg class="ico back-chev"><use href="#i-chev"/></svg></button>
       <button class="session-chip" id="sessionBar" type="button" aria-label="Voir mes sessions">
         <span class="sc-dot" aria-hidden="true"></span>
         <span class="sc-name" id="sessionName">—</span>
@@ -156,6 +157,7 @@
         <button class="seg on" data-cam="scan" type="button"><svg class="ico sm"><use href="#i-scan"/></svg> Scan</button>
         <button class="seg" data-cam="photo" type="button"><svg class="ico sm"><use href="#i-camera"/></svg> Photo</button>
       </div>
+      <button class="chip foil-btn" id="foilBtn" type="button" aria-pressed="false" title="Compter les cartes scannées comme Foil" hidden>Foil</button>
     </div>
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay></video>
@@ -164,21 +166,6 @@
         <span class="scanline"></span>
       </div>
       <div class="status" id="status" role="status">Appuie sur le bouton pour lancer la caméra</div>
-      <div class="controls">
-        <button id="torchBtn" class="round-btn torch" aria-pressed="false" aria-label="Flash" disabled>
-          <svg class="ico"><use href="#i-flash"/></svg>
-        </button>
-        <button id="startBtn" class="shutter" aria-label="Démarrer le scan"><span></span></button>
-        <label class="round-btn" id="importPhotoBtn" aria-label="Analyser une photo" title="Analyser une photo">
-          <svg class="ico"><use href="#i-image"/></svg>
-          <input type="file" id="photoInput" accept="image/*" hidden>
-        </label>
-        <button class="round-btn gallery-btn" id="galleryBtn" type="button" aria-label="Mes photos" title="Mes photos" hidden>
-          <img id="galleryThumb" alt="" hidden>
-          <svg class="ico" id="galleryIco"><use href="#i-image"/></svg>
-          <b class="badge" id="photoCount">0</b>
-        </button>
-      </div>
       <div class="snap" id="snap" aria-hidden="true"></div>
       <div class="scan-hint" id="scanHint" role="status" aria-live="polite" hidden></div>
       <div class="vpick" id="pick" hidden></div>
@@ -192,7 +179,22 @@
         </div>
       </div>
     </div>
-    </div><!-- /scan-screen -->
+    <div class="scan-bottom">
+    <div class="controls">
+      <button id="torchBtn" class="round-btn torch" aria-pressed="false" aria-label="Flash" disabled>
+        <svg class="ico"><use href="#i-flash"/></svg>
+      </button>
+      <button id="startBtn" class="shutter" aria-label="Démarrer le scan"><span></span></button>
+      <label class="round-btn" id="importPhotoBtn" aria-label="Analyser une photo" title="Analyser une photo">
+        <svg class="ico"><use href="#i-image"/></svg>
+        <input type="file" id="photoInput" accept="image/*" hidden>
+      </label>
+      <button class="round-btn gallery-btn" id="galleryBtn" type="button" aria-label="Mes photos" title="Mes photos" hidden>
+        <img id="galleryThumb" alt="" hidden>
+        <svg class="ico" id="galleryIco"><use href="#i-image"/></svg>
+        <b class="badge" id="photoCount">0</b>
+      </button>
+    </div>
 
     <div class="binder-bar" id="binderBtn">
       <select id="binderLayout" class="binder-layout" aria-label="Disposition des cartes (colonnes × rangées)">
@@ -223,6 +225,8 @@
       </form>
       <div class="suggest" id="sealedSuggest" hidden></div>
     </details>
+    </div><!-- /scan-bottom -->
+    </div><!-- /scan-screen -->
 
   </section>
 

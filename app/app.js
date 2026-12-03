@@ -240,6 +240,7 @@ function applyCandidate(it, c) {
   it.card = c.card; it.nameEN = D.cards[c.card][0]; it.nameFR = D.cards[c.card][1] || it.nameEN;
   it.set = c.set; it.rarity = c.rarity; it.cm = c.cm;
 }
+let scanFoil = false; // Riftbound scan button "Foil": off by default, on = scanned cards count as Foil
 /** Build an item from a matched code {key, code, region}. */
 function makeItem(m, extra = {}) {
   const g = GAMES[m.game] ? m.game : "ygo";
@@ -249,7 +250,7 @@ function makeItem(m, extra = {}) {
     id: uid(), createdAt: Date.now(), key: m.key, code: m.code, prefix: m.key.split("-")[0], cn: m.key.split("-")[1],
     // Riftbound cards are printed in English unless the code line says otherwise
     lang: REGION[m.region] || GAMES[g].lang || settings.lang, firstEd: false, condition: settings.cond, comment: settings.comment,
-    qty: 1, price: "", cands, ...(g !== "ygo" ? { game: g } : {}), ...extra,
+    qty: 1, price: "", cands, ...(g !== "ygo" ? { game: g } : {}), ...(g === "rb" && scanFoil ? { foil: true } : {}), ...extra,
   };
   applyCandidate(it, cands[0]);
   if (cands.length > 1) { it.rarity = ""; it.cm = [...new Set(cands.flatMap((c) => Array.isArray(c.cm) ? c.cm : c.cm ? [c.cm] : []))]; }
@@ -1761,7 +1762,8 @@ $("binderAdd").addEventListener("click", () => {
 });
 
 /* ================= list operations ================= */
-const mergeKey = (it) => [gameOf(it), it.key, it.rarity, it.lang, it.firstEd, it.condition, it.comment].join("|");
+const mergeKey = (it) => [gameOf(it), it.key, it.rarity, it.lang, it.firstEd, !!it.foil, it.condition, it.comment].join("|");
+const foilBtn = (it, cls = "") => gameOf(it) !== "rb" ? "" : `<button class="chip ${cls} ${it.foil ? "on" : ""}" data-act="foil" aria-pressed="${!!it.foil}" aria-label="Foil" title="Foil">Foil</button>`;
 /** Merging two lines keeps the pictures of both. */
 function mergePhotos(target, source) {
   if (source.photos?.length) target.photos = [...new Set([...(target.photos || []), ...source.photos])];
@@ -2010,6 +2012,7 @@ function renderLast() {
       <div class="chips">${it.cands.map((c) => `<button class="chip ${c.rarity === it.rarity ? "on" : ""}" data-rar="${esc(c.rarity)}">${esc(c.rarity)}</button>`).join("")}</div>` : ""}
     <div class="actions">
       ${gameOf(it) !== "ygo" ? "" : `<button class="chip ${it.firstEd ? "on" : ""}" data-act="ed" aria-pressed="${it.firstEd}" aria-label="1re édition" title="1re édition">1re éd.</button>`}
+      ${foilBtn(it)}
       <button class="chip" data-act="plus" aria-label="Ajouter un exemplaire">${ico("plus")} 1</button>
       <button class="chip" data-act="undo" aria-label="Annuler le dernier ajout" title="Annuler">${ico("undo")}</button>
       ${marketLinks(it)}
@@ -2020,6 +2023,7 @@ $("last").addEventListener("click", (e) => {
   const it = lastAdded && items.find((x) => x.id === lastAdded.id); if (!it) return;
   if (b.dataset.rar) setRarity(it, b.dataset.rar);
   else if (b.dataset.act === "ed") it.firstEd = !it.firstEd;
+  else if (b.dataset.act === "foil") it.foil = !it.foil;
   else if (b.dataset.act === "plus") { it.qty += 1; lastAdded.merged = true; }
   else if (b.dataset.act === "undo") return undoLast();
   saveItems(); renderLast();
@@ -2089,7 +2093,7 @@ const stockTag = (it) => { const s = stockOf(it); return s ? `<span class="tag s
 /* ----- "Ma collection": every session merged, one line per card version and language ----- */
 // A card with its own price (imported from a Cardmarket CSV, or typed in) stays on its own line, with that price;
 // scanned copies (no price of their own) are grouped apart and show the Cardmarket price.
-const colKey = (it) => [gameOf(it), typeof it.cm === "number" && it.cm ? it.cm : it.key, it.rarity, it.lang, it.firstEd, ownPrice(it) ?? ""].join("|");
+const colKey = (it) => [gameOf(it), typeof it.cm === "number" && it.cm ? it.cm : it.key, it.rarity, it.lang, it.firstEd, !!it.foil, ownPrice(it) ?? ""].join("|");
 function collection() {
   const map = new Map();
   for (const s of sessions) for (const it of s.items) {
@@ -2202,7 +2206,7 @@ function renderList() {
         </span>
         <span class="row-side">
           ${priceHtml(it)}
-          <span class="tags">${gemPrice(it) ? `<span class="tag gem" title="Pépite">${ico("gem")}</span>` : ""}${stockTag(it)}${it.qty > 1 ? `<span class="tag qty">×${it.qty}</span>` : ""}${it.firstEd ? `<span class="tag ed">1re</span>` : ""}<span class="tag">${LANG_SHORT[it.lang] || ""}</span>${coll || isSealed(it) ? "" : `<span class="tag">${esc(it.condition)}</span>`}</span>
+          <span class="tags">${gemPrice(it) ? `<span class="tag gem" title="Pépite">${ico("gem")}</span>` : ""}${stockTag(it)}${it.qty > 1 ? `<span class="tag qty">×${it.qty}</span>` : ""}${it.firstEd ? `<span class="tag ed">1re</span>` : ""}${it.foil ? `<span class="tag ed">Foil</span>` : ""}<span class="tag">${LANG_SHORT[it.lang] || ""}</span>${coll || isSealed(it) ? "" : `<span class="tag">${esc(it.condition)}</span>`}</span>
         </span>
       </button>
       ${open && !coll ? editPanel(it) : ""}
@@ -2245,7 +2249,8 @@ function editPanel(it) {
     <p class="full muted small scanned">Scannée le ${new Date(it.createdAt).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })} à ${new Date(it.createdAt).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</p>
     <div class="edit-row full">
       <span class="qty"><button data-act="minus" aria-label="Retirer un exemplaire">${ico("minus")}</button><span>${it.qty}</span><button data-act="plus" aria-label="Ajouter un exemplaire">${ico("plus")}</button></span>
-      <button class="chip ${it.firstEd ? "on" : ""}" data-act="ed" aria-pressed="${it.firstEd}">1re édition</button>
+      ${gameOf(it) === "rb" ? "" : `<button class="chip ${it.firstEd ? "on" : ""}" data-act="ed" aria-pressed="${it.firstEd}">1re édition</button>`}
+      ${foilBtn(it)}
       ${marketLinks(it)}
       <button class="del" data-act="del" aria-label="Supprimer">${ico("trash")}</button>
     </div>
@@ -2272,6 +2277,7 @@ $("list").addEventListener("click", (e) => {
   if (a === "plus") it.qty += 1;
   else if (a === "minus") { if (it.qty <= 1) return; it.qty -= 1; }
   else if (a === "ed") it.firstEd = !it.firstEd;
+  else if (a === "foil") it.foil = !it.foil;
   else if (a === "del") { items = items.filter((x) => x !== it); openId = null; toast(`${it.nameFR} retirée`); }
   saveItems(); renderLast();
 });
@@ -2384,6 +2390,7 @@ $("cardPage").addEventListener("click", (e) => {
     if (a === "plus") it.qty += 1;
     else if (a === "minus") { if (it.qty > 1) it.qty -= 1; }
     else if (a === "ed") it.firstEd = !it.firstEd;
+    else if (a === "foil") it.foil = !it.foil;
   });
 });
 $("cardPage").addEventListener("change", (e) => {
@@ -2566,7 +2573,7 @@ function itemFromCsv(r) {
   const cmId = parseInt(r.cardmarketId, 10) || 0;
   const it = {
     id: uid(), createdAt: Date.parse(r.listedAt) || Date.now(), key, code: `${setCode}-${REGION_OF[lang] || "EN"}${cn}`, prefix: setCode, cn,
-    lang, firstEd: String(r.isFirstEd).toLowerCase() === "true", condition: COND.includes(r.condition) ? r.condition : "NM",
+    lang, firstEd: String(r.isFirstEd).toLowerCase() === "true", ...(String(r.isFoil).toLowerCase() === "true" ? { foil: true } : {}), condition: COND.includes(r.condition) ? r.condition : "NM",
     comment: r.comment || "", qty: parseInt(r.quantity, 10) || 1, price: String(r.price || "").replace(",", "."), cands: [],
   };
   const cands = DATA?.prints[key] ? candidatesFor(key) : [];
@@ -2695,13 +2702,15 @@ function buildCsv(list = listSource()) {
     const id = typeof it.cm === "number" ? it.cm : "";
     let price = it.price;
     if (!price && settings.priceTrend && id) price = shownPrice(priceRow(id)) ?? "";
-    const k = [id || it.key, it.rarity, it.lang, it.firstEd, it.condition, price, it.comment].join("|");
+    const k = [id || it.key, it.rarity, it.lang, it.firstEd, !!it.foil, it.condition, price, it.comment].join("|");
     const r = rows.get(k);
     if (r) r.qty += it.qty; else rows.set(k, { it, id, price, qty: it.qty });
   }
-  const lines = [HEAD.map(q).join(",")];
+  // Riftbound exports use the "isFoil" column instead of "isFirstEd"
+  const rb = list.length && list.every((it) => gameOf(it) === "rb");
+  const lines = [(rb ? HEAD.map((h) => h === "isFirstEd" ? "isFoil" : h) : HEAD).map(q).join(",")];
   for (const { it, id, price, qty } of rows.values())
-    lines.push([id, qty, it.nameEN, it.set, it.prefix, it.cn, it.condition, it.lang, it.firstEd ? "true" : "", "", price, it.comment, "", "", it.nameFR, "", isSealed(it) ? "" : it.rarity, ""].map(q).join(","));
+    lines.push([id, qty, it.nameEN, it.set, it.prefix, it.cn, it.condition, it.lang, (rb ? it.foil : it.firstEd) ? "true" : "", "", price, it.comment, "", "", it.nameFR, "", isSealed(it) ? "" : it.rarity, ""].map(q).join(","));
   return { csv: lines.join("\r\n") + "\r\n", count: rows.size };
 }
 $("exportBtn").addEventListener("click", async () => {
@@ -2800,6 +2809,7 @@ function showView(v, keepList = false) {
   if (v === "list") { if (keepList) setListHub(false); else setListHub(true); growTitle(); }
   fitText();
 }
+$("scanBackBtn").addEventListener("click", () => showView("home"));
 $("tabs").addEventListener("click", (e) => { const b = e.target.closest(".tab"); if (b) showView(b.dataset.view); });
 $("view-home").addEventListener("click", (e) => { const b = e.target.closest("[data-go]"); if (b) showView(b.dataset.go); });
 function renderHome() {
@@ -2836,11 +2846,18 @@ function renderGame() {
   $("manualCode").placeholder = game === "rb" ? "Code, ex. VEN-136a" : game === "op" ? "Code, ex. OP12-118" : game === "pk" ? "Numéro, ex. 21/149 ou PBL 071" : "Code ou nom de carte";
   $("sealedWrap").hidden = !SEALED_GAMES.includes(game);
   $("binderBtn").hidden = game !== "ygo";
+  $("foilBtn").hidden = game !== "rb";
+  $("foilBtn").classList.toggle("on", scanFoil); $("foilBtn").setAttribute("aria-pressed", scanFoil);
   $("sealedSummary").textContent = `Ajouter un produit scellé ${GAME_NAME[game] || ""}`;
   $("sealedQuery").placeholder = game === "op" ? "Ex. display OP-05, starter deck" : "Ex. display règne de glace, ETB 151";
   if (SEALED_GAMES.includes(game) && $("sealedWrap").open) ensureSealed(game);
   ensureGame(game);
 }
+$("foilBtn").addEventListener("click", () => {
+  scanFoil = !scanFoil;
+  $("foilBtn").classList.toggle("on", scanFoil); $("foilBtn").setAttribute("aria-pressed", scanFoil);
+  toast(scanFoil ? "Foil activé : les cartes scannées seront en Foil" : "Foil désactivé");
+});
 $("gameMode").addEventListener("click", (e) => {
   const b = e.target.closest("[data-game]"); if (!b || b.dataset.game === game) return;
   game = b.dataset.game; settings.game = game; store.set("cs-settings", settings);
