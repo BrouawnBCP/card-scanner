@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Test caméra</title>
+<style>
+  :root{--bg:#0b0e15;--surface:#141925;--line:#262d3e;--ink:#e8ecf4;--muted:#8a93a8;--accent:#6c7bff;--gold:#e5c07b;--ok:#5fd38d;--bad:#ff7a7a}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,sans-serif;padding:16px;padding-bottom:40px}
+  h1{font-size:20px;margin:0 0 4px}
+  p{margin:6px 0;color:var(--muted)}
+  button{font:inherit;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:10px;padding:10px 12px;margin:4px 0;width:100%;text-align:left}
+  button.on{border-color:var(--accent);background:#1d2340}
+  button.main{background:var(--accent);border-color:var(--accent);text-align:center;font-weight:600}
+  .wrap{position:relative;margin:12px 0;border-radius:12px;overflow:hidden;background:#000}
+  video{display:block;width:100%;height:auto}
+  .box{position:absolute;left:30%;top:30%;width:40%;height:40%;border:2px dashed rgba(255,255,255,.6);border-radius:6px;pointer-events:none}
+  .sharp{position:absolute;left:8px;top:8px;background:rgba(0,0,0,.65);padding:4px 8px;border-radius:8px;font:600 14px ui-monospace,monospace}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}
+  pre{white-space:pre-wrap;word-break:break-word;font:12px/1.4 ui-monospace,monospace;margin:0;color:var(--ink)}
+  label{display:block;margin-top:8px;color:var(--muted)}
+  input[type=range]{width:100%}
+  .row{display:flex;gap:8px}.row button{flex:1;text-align:center}
+</style>
+</head>
+<body>
+<h1>Test caméra</h1>
+<p>Liste les caméras que Safari propose et mesure la netteté de chacune. Tiens une carte à environ 10 cm dans le cadre pointillé, puis compare la <b>netteté max</b> d'une caméra à l'autre.</p>
+<button class="main" id="start">Démarrer</button>
+<div id="cams"></div>
+<div class="row" id="resRow" hidden>
+  <button data-res="1920">1080p</button><button data-res="3840">4K</button>
+</div>
+<div class="wrap" id="wrap" hidden>
+  <video id="v" playsinline muted autoplay></video>
+  <div class="box"></div>
+  <div class="sharp" id="sharp">—</div>
+</div>
+<div id="zoomBox" hidden><label>Zoom <span id="zv"></span></label><input type="range" id="zoom"></div>
+<div class="card" id="infoCard" hidden><pre id="info"></pre></div>
+<button id="copy" hidden>Copier le rapport</button>
+<script>
+const $ = id => document.getElementById(id);
+const video = $("v"), canvas = document.createElement("canvas"), ctx = canvas.getContext("2d", { willReadFrequently: true });
+let stream = null, current = null, res = 1920, devices = [], best = {}, loop = 0;
+
+function stopStream() { stream?.getTracks().forEach(t => t.stop()); stream = null; }
+
+async function listCams() {
+  devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+  $("cams").innerHTML = "";
+  devices.forEach((d, i) => {
+    const b = document.createElement("button");
+    b.textContent = `${i + 1}. ${d.label || "Caméra sans nom"}` + (best[d.deviceId] ? `  —  netteté max ${best[d.deviceId]}` : "");
+    b.className = d.deviceId === current ? "on" : "";
+    b.onclick = () => open(d.deviceId);
+    $("cams").appendChild(b);
+  });
+}
+
+async function open(deviceId) {
+  stopStream();
+  const video_ = { width: { ideal: res }, height: { ideal: res === 1920 ? 1080 : 2160 } };
+  if (deviceId) video_.deviceId = { exact: deviceId }; else video_.facingMode = { ideal: "environment" };
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: video_ });
+  } catch (e) { $("info").textContent = "Erreur : " + e.name + " — " + e.message; $("infoCard").hidden = false; $("start").hidden = false; return; }
+  const track = stream.getVideoTracks()[0];
+  current = track.getSettings().deviceId || deviceId;
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  $("wrap").hidden = $("infoCard").hidden = $("copy").hidden = false;
+  $("resRow").hidden = false;
+  [...$("resRow").children].forEach(b => b.classList.toggle("on", +b.dataset.res === res));
+  try { const c = track.getCapabilities?.() || {}; if (c.focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
+  setupZoom(track);
+  await listCams();
+  showInfo();
+}
+
+function setupZoom(track) {
+  const c = track.getCapabilities?.() || {};
+  if (!c.zoom) { $("zoomBox").hidden = true; return; }
+  const z = $("zoom");
+  z.min = c.zoom.min; z.max = c.zoom.max; z.step = c.zoom.step || 0.1; z.value = track.getSettings().zoom ?? c.zoom.min;
+  $("zv").textContent = z.value; $("zoomBox").hidden = false;
+  z.oninput = () => { $("zv").textContent = z.value; track.applyConstraints({ advanced: [{ zoom: +z.value }] }).catch(() => {}); };
+}
+
+function report() {
+  const track = stream?.getVideoTracks()[0];
+  const s = track?.getSettings?.() || {}, c = track?.getCapabilities?.() || {};
+  const pick = o => JSON.stringify(o, (k, v) => (k === "deviceId" || k === "groupId") ? undefined : v, 1);
+  return [
+    "Navigateur : " + navigator.userAgent,
+    "Caméras : " + devices.map((d, i) => `${i + 1}. ${d.label || "?"}${best[d.deviceId] ? " (netteté max " + best[d.deviceId] + ")" : ""}`).join(" | "),
+    "Active : " + (track?.label || "—"),
+    "Vidéo reçue : " + video.videoWidth + "×" + video.videoHeight + (s.frameRate ? " @ " + Math.round(s.frameRate) + " i/s" : ""),
+    "Réglages : " + pick(s),
+    "Possibilités : " + pick(c),
+  ].join("\n");
+}
+function showInfo() { $("info").textContent = report(); }
+
+// Netteté : variance du laplacien sur le cadre pointillé, en pleine résolution.
+function sharpness() {
+  const W = video.videoWidth, H = video.videoHeight;
+  if (!W || !H) return null;
+  const sw = Math.round(W * 0.4), sh = Math.round(H * 0.4);
+  const scale = Math.min(1, 640 / sw);
+  const w = Math.round(sw * scale), h = Math.round(sh * scale);
+  canvas.width = w; canvas.height = h;
+  ctx.drawImage(video, W * 0.3, H * 0.3, sw, sh, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  let sum = 0, sq = 0, n = 0;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const k = y * w + x, l = 4 * g[k] - g[k - 1] - g[k + 1] - g[k - w] - g[k + w];
+    sum += l; sq += l * l; n++;
+  }
+  const m = sum / n;
+  return Math.round(sq / n - m * m);
+}
+
+function tick() {
+  if (stream && video.readyState >= 2) {
+    const s = sharpness();
+    if (s != null) {
+      if (!best[current] || s > best[current]) { best[current] = s; listCams(); }
+      $("sharp").textContent = `netteté ${s}  ·  max ${best[current]}`;
+    }
+    if (++loop % 5 === 0) showInfo();
+  }
+  setTimeout(tick, 300);
+}
+
+$("start").onclick = async () => { $("start").hidden = true; await open(null); tick(); };
+$("resRow").onclick = e => { const r = +e.target.dataset.res; if (r) { res = r; open(current); } };
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(report()); $("copy").textContent = "Rapport copié ✓"; }
+  catch { $("copy").textContent = "Copie impossible : fais une capture d'écran"; }
+};
+</script>
+</body>
+</html>
