@@ -634,7 +634,7 @@ async function openCamera() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; resetVideo();
   const visual = visualOn(); // the visual fallback reads a 1920 px stream (a 4K copy per frame is too heavy on iPhone)
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: visual ? 1920 : 3840 }, height: { ideal: visual ? 1920 : 2160 } } });
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 15, max: 30 }, width: { ideal: visual ? 1920 : 3840 }, height: { ideal: visual ? 1920 : 2160 } } });
   torchOn = false;
   stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (scanning) { stopCamera(true); setStatus("La caméra a été coupée. Touche ici pour la relancer."); } });
   video.srcObject = stream;
@@ -689,8 +689,19 @@ function stopCamera(keepWanted = false) {
 }
 async function loop() {
   const me = ++loopToken; // a newer loop (after a quick pause/resume) replaces this one
+  let misses = 0, idleSig = null, idleAt = 0;
   while (scanning && me === loopToken) {
+    // Heat: reading as fast as possible while nothing is in front of the camera keeps the CPU at 100 %.
+    // After ~8 fruitless reads, only a cheap look at the frame runs (120 ms); the full reading starts again
+    // as soon as the picture changes (a card arrives), and at least once per second.
+    if (misses >= 8 && changed && !replaying && cam.videoWidth) {
+      const sig = signature(guideInVideo()), now = performance.now();
+      if (idleSig && sigDiff(sig, idleSig) < 6 && now - idleAt < 1000) { await sleep(120); continue; }
+      idleSig = sig; idleAt = now;
+    }
+    const n0 = commitN;
     try { await scanFrame(); } catch (e) { console.warn(e); await sleep(300); }
+    misses = commitN !== n0 || !changed ? 0 : misses + 1;
     await sleep(0);
   }
 }
@@ -1774,7 +1785,9 @@ function mergePhotos(target, source) {
   if (source.photos?.length) target.photos = [...new Set([...(target.photos || []), ...source.photos])];
 }
 let lastAdded = null; // {id, merged}
+let commitN = 0; // number of cards added (the scan loop slows down when nothing is being found)
 function commit(it, source) {
+  commitN++;
   const twin = items.find((x) => mergeKey(x) === mergeKey(it));
   if (twin) { twin.qty += 1; mergePhotos(twin, it); lastAdded = { id: twin.id, merged: true }; }
   else { items.unshift(it); lastAdded = { id: it.id, merged: false }; }
