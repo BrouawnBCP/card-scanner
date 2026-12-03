@@ -585,6 +585,7 @@ async function startCamera() {
   if (!DATA) { toast("La base de cartes charge encore…"); return; }
   if (starting) return;
   starting = true;
+  warmVisualScanner();
   clearTimeout(releaseTimer);
   try {
     if (!audioCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audioCtx = new AC(); }
@@ -626,7 +627,8 @@ async function startCamera() {
 async function openCamera() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; resetVideo();
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+  const visual = visualOn(); // the visual fallback reads a 1920 px stream (a 4K copy per frame is too heavy on iPhone)
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: visual ? 1920 : 3840 }, height: { ideal: visual ? 1920 : 2160 } } });
   torchOn = false;
   stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (scanning) { stopCamera(true); setStatus("La caméra a été coupée. Appuie sur le bouton pour la relancer."); } });
   video.srcObject = stream;
@@ -637,6 +639,7 @@ async function openCamera() {
 /** Leaving the Scanner: stop reading, keep the camera open for a quick return. */
 function pauseScan() {
   scanning = false; loopToken++;
+  releaseVisualScanner();
   try { video.pause(); } catch {}
   if (torchOn) { const keep = settings.torch; setTorch(false, true).then(() => { settings.torch = keep; store.set("cs-settings", settings); }); }
   try { wakeLock?.release(); } catch {} wakeLock = null;
@@ -670,6 +673,7 @@ $("torchBtn").addEventListener("click", () => setTorch(!torchOn));
 function stopCamera(keepWanted = false) {
   // releasing the camera turns the flash off; settings.torch is kept so it comes back on next start
   clearTimeout(releaseTimer); loopToken++;
+  releaseVisualScanner();
   torchOn = false; $("torchBtn").classList.remove("on"); $("torchBtn").disabled = true;
   scanning = false; if (!keepWanted) wantScan = false;
   stream?.getTracks().forEach((t) => t.stop()); stream = null; resetVideo();
@@ -863,8 +867,90 @@ function showHint(kind) {
   box.innerHTML = `<span class="hint-ico">${ico(kind === "dark" ? "flash" : kind === "far" || kind === "close" ? "scan" : "card")}</span><div><strong>${esc(title)}</strong><span>${esc(text)}</span></div>`;
   box.hidden = false;
 }
+/* ----- Yu-Gi-Oh visual fallback (visual-scan.js): runs only after 2 ordinary reads without a candidate.
+   On by default for Yu-Gi-Oh; "?scan=reference" turns it off (remembered), "?scan=visuel" turns it back on. ----- */
+{
+  const choice = new URLSearchParams(location.search).get("scan");
+  if (choice === "reference" || choice === "visuel") { settings.visualScan = choice === "visuel"; store.set("cs-settings", settings); }
+}
+const visualOn = () => settings.visualScan !== false && game === "ygo";
+let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false;
+
+function releaseVisualScanner() {
+  visualGeneration++;
+  visualScanner?.stop();
+  visualScanner = visualWarmup = null;
+  visualEngaged = false;
+}
+
+function warmVisualScanner() {
+  if (!visualOn() || document.hidden || visualWarmup) return;
+  const generation = visualGeneration;
+  visualWarmup = import("./visual-scan.js?v=11").then(({ createVisualScanner }) => {
+    if (generation !== visualGeneration) return;
+    visualScanner = createVisualScanner(getEngine, (type, details) => {
+      if (type === "visual-error" && generation === visualGeneration) console.warn("Secours visuel indisponible", details);
+    });
+  }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
+}
+
+/** One visual read. true = the frame is handled (skip the ordinary OCR), false = go on with the ordinary OCR. */
+async function scanVisualCard() {
+  const token = loopToken, scanSession = current, generation = visualGeneration;
+  const stale = () => !scanning || token !== loopToken || scanSession !== current || generation !== visualGeneration;
+  try {
+    warmVisualScanner();
+    const scanner = visualScanner;
+    if (!scanner) return false;
+    const result = await scanner.read(cam);
+    if (stale()) return true;
+    if (!result.handled) {
+      if (result.released) { visualEngaged = false; failStreak = 0; }
+      return false;
+    }
+    if (!result.code) {
+      // same card still confirmed: use the visual frame to look for a missed "1st Edition" mention
+      if (result.confirmed && last?.code === result.confirmed && last.itemId && last.edPending > 0) {
+        const itemId = last.itemId;
+        last.edPending--;
+        const { rect, source } = result;
+        const edition = await readEdition(rect, rect.y + rect.h * 0.75, source);
+        if (!stale() && last?.itemId === itemId && edition.ed) { last.edPending = 0; markFirstEd(itemId); }
+      }
+      if (stale()) return true;
+      if (!result.confirmed) setStatus("Vérification du code…");
+      return true;
+    }
+    // the code must be a real print of the card the visual engine recognised
+    const match = matchAll(result.code).find((m) => m.code === result.code && DATA.prints[m.key].some((row) => row[0] === result.card));
+    if (!match) return true;
+    const { rect, source } = result;
+    const shot = camMode === "photo" ? capturePhoto(rect, source) : null;
+    const ed = await readEdition(rect, rect.y + rect.h * 0.75, source);
+    if (stale()) return true;
+    // same path as an ordinary read: duplicates merge in commit(), rarity is chosen from the candidates, photo is stored
+    const it = makeItem({ ...match, cards: [result.card] }, { firstEd: ed.ed === true });
+    commit(it, "scan");
+    if (shot) attachPhoto(shot, it, lastAdded?.id, scanSession);
+    scanner.accept(match.code);
+    last = { sig: signature(guideInVideo()), key: match.key, code: match.code, itemId: lastAdded?.id, edPending: ed.ed ? 0 : 3, edFrom: 0.75 };
+    changed = false; changedHits = 0; reads = []; sawEmpty = false; passMem = null;
+    celebrate(it);
+    setStatus(`Ajoutée${shot ? " + photo" : ""} : <span class="code">${esc(match.code)}</span> ${esc(it.nameFR)}${ed.ed ? " · 1re édition" : ""}${addedPrice(it)}`);
+    return true;
+  } catch (error) {
+    console.warn("Scanner visuel indisponible", error);
+    if (token === loopToken && generation === visualGeneration) { visualScanner?.stop(); visualScanner = null; }
+    return !scanning || token !== loopToken;
+  }
+}
+
 async function scanFrame() {
   if (!cam.videoWidth) { await sleep(100); return; }
+  if (visualOn() && !replaying && (failStreak >= 2 || visualEngaged)) {
+    visualEngaged = true;
+    if (await scanVisualCard()) return;
+  }
   const r = guideInVideo();
   const sig = signature(r);
   if (!changed) {
@@ -939,7 +1025,7 @@ async function scanFrame() {
   }
   failStreak = 0; showHint(null);
   // Same code as the card just added and the camera never saw the card leave: it is the same card being moved.
-  if (last && m.key === last.key && !sawEmpty) { setStatus(`Déjà ajoutée : <span class="code">${esc(m.code)}</span> — présente la suivante`); changed = false; last.sig = sig; return; }
+  if (last && m.key === last.key && (!last.code || m.code === last.code) && !sawEmpty) { setStatus(`Déjà ajoutée : <span class="code">${esc(m.code)}</span> — présente la suivante`); changed = false; last.sig = sig; return; }
   const hits = reads.filter((k) => k === m.key).length;
   if (m.exact || hits >= 2) {
     // The edition mention is the lowest line on the left, below the code line: read that strip on its own.
@@ -950,8 +1036,9 @@ async function scanFrame() {
     const it = makeItem(m, { firstEd: ed.ed === true });
     const shot = camMode === "photo" ? capturePhoto(r) : null; // picture taken right away, while the card is still in the frame
     commit(it, "scan");
+    visualScanner?.accept(m.code);
     if (shot) attachPhoto(shot, it, lastAdded?.id);
-    last = { sig, key: m.key, itemId: lastAdded?.id, edPending: ed.ed ? 0 : 3, edFrom: (fromY - r.y) / r.h };
+    last = { sig, key: m.key, code: m.code, itemId: lastAdded?.id, edPending: ed.ed ? 0 : 3, edFrom: (fromY - r.y) / r.h };
     changed = false; changedHits = 0; reads = []; sawEmpty = false; passMem = null;
     celebrate(it);
     setStatus(`Ajoutée${shot ? " + photo" : ""} : <span class="code">${esc(m.code)}</span> ${esc(it.nameFR)}${ed.ed ? " · 1re édition" : ""}${addedPrice(it)}`);
@@ -1113,12 +1200,12 @@ function isEditionText(t) {
   if (!s || /limit|imite|limita/.test(s)) return false; // Limited Edition / Édition Limitée / Edizione Limitata…
   return /dition|auflage|edizion|edicion|edicao|1st|1re|1ere/.test(s);
 }
-async function readEdition(r, fromY) {
+async function readEdition(r, fromY, source = cam) {
   try {
-    const x0 = Math.max(0, r.x - r.w * 0.03), w = Math.min(cam.videoWidth - x0, r.w * 0.62);
-    const y0 = Math.max(0, fromY), y1 = Math.min(cam.videoHeight, r.y + r.h * 1.06);
+    const x0 = Math.max(0, r.x - r.w * 0.03), w = Math.min((source.videoWidth || source.width) - x0, r.w * 0.62);
+    const y0 = Math.max(0, fromY), y1 = Math.min(source.videoHeight || source.height, r.y + r.h * 1.06);
     if (y1 - y0 < r.h * 0.05) return { ed: null, text: "" };
-    const strip = grab(cam, x0, y0, w, y1 - y0, 1280); // full resolution: the mention is tiny
+    const strip = grab(source, x0, y0, w, y1 - y0, 1280); // full resolution: the mention is tiny
     const boxes = (await detectText(strip))
       .filter((b) => b.w > b.h * 1.8 && b.x < strip.width * 0.55)
       .sort((a, b) => (b.y + b.h) - (a.y + a.h)).slice(0, 3);   // lowest lines first
@@ -1144,11 +1231,11 @@ function markFirstEd(id) {
     it.qty -= 1;
     const copy = { ...JSON.parse(JSON.stringify(it)), id: uid(), qty: 1, firstEd: true, createdAt: Date.now() };
     const twin = items.find((x) => x !== it && mergeKey(x) === mergeKey(copy));
-    if (twin) { twin.qty += 1; lastAdded = { id: twin.id, merged: true }; } else { items.unshift(copy); lastAdded = { id: copy.id, merged: false }; }
+    if (twin) { twin.qty += 1; mergePhotos(twin, copy); lastAdded = { id: twin.id, merged: true }; } else { items.unshift(copy); lastAdded = { id: copy.id, merged: false }; }
   } else {
     it.firstEd = true;
     const twin = items.find((x) => x !== it && mergeKey(x) === mergeKey(it));
-    if (twin) { twin.qty += it.qty; items = items.filter((x) => x !== it); lastAdded = { id: twin.id, merged: true }; }
+    if (twin) { twin.qty += it.qty; mergePhotos(twin, it); items = items.filter((x) => x !== it); lastAdded = { id: twin.id, merged: true }; }
   }
   if (last) last.itemId = lastAdded?.id;
   saveItems(); renderLast(); toast("1re édition détectée");
@@ -1344,10 +1431,14 @@ function rotate(bmp, deg) {
 
 /* ================= list operations ================= */
 const mergeKey = (it) => [gameOf(it), it.key, it.rarity, it.lang, it.firstEd, it.condition, it.comment].join("|");
+/** Merging two lines keeps the pictures of both. */
+function mergePhotos(target, source) {
+  if (source.photos?.length) target.photos = [...new Set([...(target.photos || []), ...source.photos])];
+}
 let lastAdded = null; // {id, merged}
 function commit(it, source) {
   const twin = items.find((x) => mergeKey(x) === mergeKey(it));
-  if (twin) { twin.qty += 1; lastAdded = { id: twin.id, merged: true }; }
+  if (twin) { twin.qty += 1; mergePhotos(twin, it); lastAdded = { id: twin.id, merged: true }; }
   else { items.unshift(it); lastAdded = { id: it.id, merged: false }; }
   saveItems(); renderLast();
   if (source === "manual") toast(`${(twin || it).nameFR} ajoutée`);
@@ -1378,7 +1469,7 @@ $("pick").addEventListener("click", (e) => {
   const c = it.cands[Number(b.dataset.i)]; if (!c) return;
   applyCandidate(it, c);
   const twin = items.find((x) => x !== it && mergeKey(x) === mergeKey(it));
-  if (twin) { twin.qty += it.qty; items = items.filter((x) => x !== it); if (lastAdded?.id === it.id) lastAdded = { id: twin.id, merged: true }; }
+  if (twin) { twin.qty += it.qty; mergePhotos(twin, it); items = items.filter((x) => x !== it); if (lastAdded?.id === it.id) lastAdded = { id: twin.id, merged: true }; }
   saveItems(); renderLast();
   toast(`${c.rarity} enregistrée`);
 });
@@ -1393,7 +1484,7 @@ function setRarity(it, rarity) {
   const c = (it.cands || []).find((x) => x.rarity === rarity); if (!c) return;
   applyCandidate(it, c);
   const twin = items.find((x) => x !== it && mergeKey(x) === mergeKey(it));
-  if (twin) { twin.qty += it.qty; items = items.filter((x) => x !== it); if (lastAdded?.id === it.id) lastAdded = { id: twin.id, merged: true }; }
+  if (twin) { twin.qty += it.qty; mergePhotos(twin, it); items = items.filter((x) => x !== it); if (lastAdded?.id === it.id) lastAdded = { id: twin.id, merged: true }; }
 }
 /** eBay search on the printed set code (MP20-FR167): finds that exact print and language. */
 const ebayQuery = (it) => isSealed(it) ? `${gameOf(it) === "pk" ? "Pokemon" : "One Piece"} ${(it.lang === "French" ? it.nameFR : it.nameEN) || it.nameEN || ""}`.replace(/\s*\((?:V\.\d+|\d+ (?:Boosters?|Cards?|cartes|boosters))\)/gi, "").trim() : gameOf(it) === "rb" ? `Riftbound ${it.nameEN || ""}` : gameOf(it) === "op" ? `One Piece ${it.code || ""} ${LANG_WORD[it.lang] || ""}`.trim() : gameOf(it) === "pk" ? `Pokemon ${(it.lang === "English" ? it.nameEN : it.nameFR) || it.nameEN || ""} ${it.code || ""}` : it.code || it.nameEN || "";
@@ -1674,6 +1765,7 @@ function collection() {
     const k = colKey(it);
     let e = map.get(k);
     if (!e) { e = { ...it, id: "col:" + k, qty: 0, createdAt: 0, sessionsIn: [] }; map.set(k, e); }
+    else mergePhotos(e, it); // the collection line shows the pictures from every session
     e.qty += it.qty; e.createdAt = Math.max(e.createdAt, it.createdAt || 0);
     const si = e.sessionsIn.find((x) => x.s === s); if (si) si.qty += it.qty; else e.sessionsIn.push({ s, qty: it.qty });
   }
@@ -2118,7 +2210,7 @@ $("bulkSheet").addEventListener("click", (e) => {
     const moving = picked();
     for (const it of moving) {
       const twin = target.items.find((x) => mergeKey(x) === mergeKey(it));
-      if (twin) twin.qty += it.qty; else target.items.unshift(it);
+      if (twin) { twin.qty += it.qty; mergePhotos(twin, it); } else target.items.unshift(it);
     }
     target.updatedAt = Date.now();
     items = items.filter((x) => !selected.has(x.id));
@@ -2369,6 +2461,8 @@ function showView(v, keepList = false) {
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.view === (v === "card" ? "list" : v)));
   window.scrollTo(0, 0);
   if (v !== "scan" && (scanning || (camMode === "photo" && liveTrack()))) pauseScan();
+  else if (v !== "scan" && visualWarmup) releaseVisualScanner();
+  if (v === "scan") warmVisualScanner();
   if (v === "photos") renderPhotos();
   if (v === "scan" && wantScan && !scanning) startCamera();
   if (v === "home") renderHome();
@@ -2397,7 +2491,9 @@ function updateHomeSync(state) {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && (scanning || stream)) stopCamera(true); // app in the background: release the camera
+  else if (document.hidden && visualWarmup) releaseVisualScanner();
   else if (!document.hidden && wantScan && !scanning && !$("view-scan").hidden) startCamera();
+  else if (!document.hidden && view === "scan") warmVisualScanner();
 });
 $("startBtn").addEventListener("click", () => {
   scanning ? stopCamera() : startCamera();
@@ -2416,6 +2512,8 @@ function renderGame() {
 $("gameMode").addEventListener("click", (e) => {
   const b = e.target.closest("[data-game]"); if (!b || b.dataset.game === game) return;
   game = b.dataset.game; settings.game = game; store.set("cs-settings", settings);
+  releaseVisualScanner(); // the Yu-Gi-Oh visual engine never keeps running for another game
+  if (view === "scan") warmVisualScanner(); // no-op unless the new game is Yu-Gi-Oh
   reads = []; last = null; changed = true; failStreak = 0; showHint(null);
   renderGame();
   toast(`Jeu : ${GAME_NAME[game]}`);
@@ -2456,11 +2554,11 @@ function updatePhotoBadge() {
 }
 const toBlob = (c, q = 0.92) => new Promise((res) => c.toBlob(res, "image/jpeg", q));
 /** Picture of the card in the frame (small margin, full camera resolution), grabbed right now. */
-function capturePhoto(r = guideInVideo()) {
+function capturePhoto(r = guideInVideo(), source = cam) {
   const m = 0.05;
   const x = Math.max(0, r.x - r.w * m), y = Math.max(0, r.y - r.h * m);
-  const w = Math.min(cam.videoWidth - x, r.w * (1 + 2 * m)), h = Math.min(cam.videoHeight - y, r.h * (1 + 2 * m));
-  const full = grab(cam, x, y, w, h, 2400);
+  const w = Math.min((source.videoWidth || source.width) - x, r.w * (1 + 2 * m)), h = Math.min((source.videoHeight || source.height) - y, r.h * (1 + 2 * m));
+  const full = grab(source, x, y, w, h, 2400);
   // shutter flash, driven by timers so it never stays white
   const snap = $("snap"); snap.style.transition = "none"; snap.style.opacity = "0.85";
   setTimeout(() => { snap.style.transition = "opacity .3s ease-out"; snap.style.opacity = "0"; }, 60);
@@ -2521,7 +2619,10 @@ async function renderPhotos() {
   if (!photoCache) await loadPhotos();
   const ps = photoCache;
   $("photoEmpty").hidden = ps.length > 0;
-  $("photoInfo").textContent = ps.length ? `${ps.length} photo${ps.length > 1 ? "s" : ""} · enregistrées sur ce téléphone (non synchronisées). Touche une photo pour l'ouvrir, la partager ou l'enregistrer dans ta galerie.` : "";
+  const bytes = ps.reduce((n, p) => n + (p.blob?.size || 0) + (p.thumb?.size || 0), 0);
+  const size = bytes >= 1e6 ? `${(bytes / 1e6).toFixed(bytes >= 1e8 ? 0 : 1).replace(".", ",")} Mo` : `${Math.max(1, Math.round(bytes / 1e3))} Ko`;
+  $("photoClearBtn").hidden = !ps.length;
+  $("photoInfo").textContent = ps.length ? `${ps.length} photo${ps.length > 1 ? "s" : ""} · ${size} sur ce téléphone (non synchronisées). Touche une photo pour l'ouvrir, la partager ou l'enregistrer dans ta galerie.` : "";
   $("photoSelectBtn").hidden = !ps.length;
   $("photoSelectBtn").querySelector("span").textContent = photoSelecting ? "Terminer" : "Sélectionner";
   $("view-photos").classList.toggle("selecting", photoSelecting);
@@ -2555,6 +2656,25 @@ async function deletePhotos(ids) {
   for (const id of ids) { try { await idb.delPhoto(id); } catch {} dropUrls(id); }
   photoCache = photoCache.filter((p) => !ids.includes(p.id)); updatePhotoBadge();
 }
+/** Free the space: delete every picture, keep every card, quantity and session (only the links to the pictures go). */
+let photoClearArmed = 0;
+$("photoClearBtn").addEventListener("click", async (e) => {
+  const b = e.currentTarget, label = "Vider toutes les photos";
+  if (Date.now() - photoClearArmed > 4000) {
+    photoClearArmed = Date.now(); b.textContent = "Confirmer ? Tes cartes et listes sont conservées";
+    setTimeout(() => (b.textContent = label), 4000); return;
+  }
+  photoClearArmed = 0; b.textContent = label;
+  const ids = (photoCache || []).map((p) => p.id), gone = new Set(ids);
+  await deletePhotos(ids);
+  for (const s of sessions) {
+    let touched = false;
+    for (const it of s.items || []) if (it.photos?.some((id) => gone.has(id))) { it.photos = it.photos.filter((id) => !gone.has(id)); touched = true; }
+    if (touched) saveSession(s);
+  }
+  photoSel.clear(); photoSelecting = false; renderPhotos(); renderLast();
+  toast(`${ids.length} photo${ids.length > 1 ? "s" : ""} supprimée${ids.length > 1 ? "s" : ""} · tes cartes sont conservées`);
+});
 let photoDelArmed = 0;
 $("photoActions").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-pa]"); if (!b) return;
