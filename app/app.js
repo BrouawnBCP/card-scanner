@@ -16,7 +16,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
 };
-const settings = Object.assign({ cond: "NM", lang: "French", comment: "", priceTrend: false, sound: true, debug: false, torch: false, gem: 5 }, store.get("cs-settings", {}));
+const settings = Object.assign({ cond: "NM", lang: "French", edition: "newest", comment: "", priceTrend: false, sound: true, debug: false, torch: false, gem: 5 }, store.get("cs-settings", {}));
 
 /* ----- sessions: one list per scanning session ----- */
 function newSession(itemsIn = []) {
@@ -633,8 +633,9 @@ async function startCamera() {
 async function openCamera() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; resetVideo();
-  const visual = visualOn(); // the visual fallback reads a 1920 px stream (a 4K copy per frame is too heavy on iPhone)
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 15, max: 30 }, width: { ideal: visual ? 1920 : 3840 }, height: { ideal: visual ? 1920 : 2160 } } });
+  // 4K for every game: the set code is tiny. The artwork scanner never copies a whole 4K frame (only a
+  // 960 px copy and the pixels around the code).
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 15, max: 30 }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
   torchOn = false;
   stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (scanning) { stopCamera(true); setStatus("La caméra a été coupée. Touche ici pour la relancer."); } });
   video.srcObject = stream;
@@ -909,13 +910,64 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=12").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=15").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
     }, { prints: DATA.prints, cards: DATA.cards });
   }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
+}
+
+/* Card recognised by its artwork but its code unread: the print is chosen by the "Édition si le code est
+   illisible" setting (newest = highest Cardmarket product id, cheapest = lowest shown price), in the
+   scanning language. The item is marked "edition guessed" so it can be checked in the list. */
+const VISUAL_WAIT_MS = 1500;  // time given to the code before the default print is used
+const VISUAL_PICK_MS = 2000;  // artwork unsure for this long: ask which card it is
+// without a code, the artwork alone must be clearly recognised (an empty table can look like a plain artwork)
+const VISUAL_GUESS_SCORE = 0.5, VISUAL_ASK_SCORE = 0.45;
+const visual = { card: null, since: 0, tries: 0, done: null, asked: false };
+function defaultPrint(card) {
+  buildNameIndex();
+  const cheapest = settings.edition === "cheapest";
+  let best = null;
+  for (const p of cardPrints.get(card) || []) {
+    for (const row of DATA.prints[p.key] || []) {
+      if (row[0] !== card) continue;
+      const ids = (Array.isArray(row[3]) ? row[3] : [row[3]]).filter(Boolean);
+      const newest = ids.length ? Math.max(...ids) : 0, price = cmPrice(row[3])?.lo ?? Infinity;
+      const better = !best || (cheapest ? price < best.price || (price === best.price && newest > best.newest) : newest > best.newest);
+      if (better) best = { key: p.key, rarity: row[2], newest, price };
+    }
+  }
+  return best;
+}
+function commitVisualGuess(card, scanner, scanSession) {
+  const p = defaultPrint(card);
+  if (!p) return false;
+  const reg = REGION_OF[settings.lang] || "FR";
+  const match = { key: p.key, code: p.key.replace("-", "-" + reg), region: reg };
+  const it = makeItem({ ...match, cards: [card] }, { edGuess: true });
+  const cand = it.cands.find((c) => c.rarity === p.rarity);
+  if (cand && it.cands.length > 1) applyCandidate(it, cand);
+  commit(it, "scan");
+  scanner?.accept(match.code);
+  visual.done = card;
+  last = { sig: signature(guideInVideo()), key: match.key, code: match.code, itemId: lastAdded?.id, edPending: 0, edFrom: 0.75 };
+  changed = false; changedHits = 0; reads = []; sawEmpty = false; passMem = null;
+  celebrate(it);
+  setStatus(`Ajoutée : <span class="code">${esc(match.code)}</span> ${esc(it.nameFR)} · édition à vérifier${addedPrice(it)}`);
+  return true;
+}
+/** Artwork unsure between a few cards: show them, the person taps the right one. */
+function askVisualCard(cands) {
+  const box = $("pick");
+  box.dataset.mode = "card"; box.dataset.id = "";
+  box.innerHTML = `<div class="pick-card" role="dialog" aria-label="Choisir la carte">
+    <p class="pick-title">Quelle carte ?</p>
+    <div class="pick-list">${cands.slice(0, 3).map((c) => { const [en, fr, id] = DATA.cards[c]; return `<button type="button" class="pick-opt" data-card="${c}">${id ? `<img class="pick-img" src="img/${id}.webp" alt="" loading="lazy" onerror="this.remove()">` : ""}<span class="pick-rar">${esc(fr || en)}</span></button>`; }).join("")}</div>
+    <button type="button" class="pick-later" data-later="1">Aucune</button></div>`;
+  box.hidden = false;
 }
 
 /** One visual read. true = the frame is handled (skip the ordinary OCR), false = go on with the ordinary OCR. */
@@ -929,17 +981,30 @@ async function scanVisualCard() {
     const result = await scanner.read(cam);
     if (stale()) return true;
     if (!result.handled) {
-      if (result.released) { visualEngaged = false; failStreak = 0; }
+      if (result.released) { visual.done = null; visual.card = null; }
       return false;
     }
+    const now = performance.now();
+    if (result.card !== visual.card) { visual.card = result.card; visual.since = now; visual.tries = 0; visual.asked = false; }
+    visual.tries++;
     if (!result.code && !result.confirmed) {
-      // card recognised but its code unread: after 3 such frames, let the ordinary reading try again
-      if (++visualMisses >= 3) { visualMisses = 0; visualEngaged = false; failStreak = 0; return false; }
-      setStatus("Vérification du code…");
+      // the card just added is still in front of the camera
+      if (visual.done === result.card) { setStatus("Déjà ajoutée — présente la suivante"); return true; }
+      if (result.sure && result.best >= VISUAL_GUESS_SCORE) {
+        if (now - visual.since >= VISUAL_WAIT_MS && visual.tries >= 2) commitVisualGuess(result.card, scanner, scanSession);
+        else setStatus("Lecture de l'édition…");
+      } else if (result.best >= VISUAL_ASK_SCORE && now - visual.since >= VISUAL_PICK_MS && !visual.asked && $("pick").hidden) {
+        visual.asked = true; askVisualCard(result.candidates);
+        setStatus("Carte incertaine : choisis-la");
+      } else setStatus("Reconnaissance…");
       return true;
     }
-    visualMisses = 0;
     if (!result.code) {
+      // the guessed print was the right one: it is no longer a guess
+      if (result.confirmed && last?.code === result.confirmed && last.itemId) {
+        const g = items.find((x) => x.id === last.itemId);
+        if (g?.edGuess) { delete g.edGuess; saveItems(); }
+      }
       // same card still confirmed: use the visual frame to look for a missed "1st Edition" mention
       if (result.confirmed && last?.code === result.confirmed && last.itemId && last.edPending > 0) {
         const itemId = last.itemId;
@@ -959,11 +1024,17 @@ async function scanVisualCard() {
     const shot = camMode === "photo" ? capturePhoto(rect, source) : null;
     const ed = await readEdition(rect, rect.y + rect.h * 0.75, source);
     if (stale()) return true;
+    // the code arrived after this card was added with a guessed print: the read print replaces the guess
+    if (visual.done === result.card && lastAdded) {
+      const g = items.find((x) => x.id === lastAdded.id);
+      if (g?.edGuess) { if (lastAdded.merged && g.qty > 1) g.qty -= 1; else items = items.filter((x) => x !== g); lastAdded = null; }
+    }
     // same path as an ordinary read: duplicates merge in commit(), rarity is chosen from the candidates, photo is stored
     const it = makeItem({ ...match, cards: [result.card] }, { firstEd: ed.ed === true });
     commit(it, "scan");
     if (shot) attachPhoto(shot, it, lastAdded?.id, scanSession);
     scanner.accept(match.code);
+    visual.done = result.card;
     last = { sig: signature(guideInVideo()), key: match.key, code: match.code, itemId: lastAdded?.id, edPending: ed.ed ? 0 : 3, edFrom: 0.75 };
     changed = false; changedHits = 0; reads = []; sawEmpty = false; passMem = null;
     celebrate(it);
@@ -978,9 +1049,9 @@ async function scanVisualCard() {
 
 async function scanFrame() {
   if (!cam.videoWidth) { await sleep(100); return; }
-  // Yu-Gi-Oh: the ordinary reading goes first (fastest on clean cards); the artwork scanner takes over
-  // after one failed read and hands back after 3 frames without a code (see scanVisualCard).
-  if (visualOn() && !replaying && (failStreak >= 1 || visualEngaged)) {
+  // Yu-Gi-Oh: the artwork scanner goes first (card anywhere in the picture, no need to frame it); the
+  // ordinary reading only runs when it sees no known card or is not loaded yet.
+  if (visualOn() && !replaying) {
     visualEngaged = true;
     if (await scanVisualCard()) return;
   }
@@ -1817,8 +1888,8 @@ const candImg = (it, c) => { const g = gameOf(it), D = dataFor(g), f = D && g !=
 const pricePlain = (p) => !p ? "—" : p.lo === p.hi ? eur(p.lo) : `${num(p.lo)}–${num(p.hi)} €`;
 function askVersion(id) {
   const box = $("pick"), it = items.find((x) => x.id === id);
-  if (!it || it.rarity || (it.cands || []).length < 2) { box.hidden = true; return; }
-  box.dataset.id = id;
+  if (!it || it.rarity || (it.cands || []).length < 2) { if (box.dataset.mode !== "card") box.hidden = true; return; }
+  box.dataset.id = id; box.dataset.mode = "";
   // prices per version when Cardmarket tells them apart; otherwise one range for all
   const prices = it.cands.map((c) => pricePlain(cmPrice(c.cm))), same = prices.every((p) => p === prices[0]);
   box.innerHTML = `<div class="pick-card" role="dialog" aria-label="Choisir la version">
@@ -1830,6 +1901,11 @@ function askVersion(id) {
 }
 $("pick").addEventListener("click", (e) => {
   const box = $("pick"), b = e.target.closest("button"); if (!b) return;
+  if (box.dataset.mode === "card") { // "Quelle carte ?" from the artwork scanner
+    box.hidden = true; box.dataset.mode = "";
+    if (b.dataset.card) commitVisualGuess(Number(b.dataset.card), visualScanner, current);
+    return;
+  }
   const it = items.find((x) => x.id === box.dataset.id);
   box.hidden = true;
   if (b.dataset.later || !it) { if (it) toast("À choisir plus tard (carte « à vérifier »)"); return; }
@@ -2019,9 +2095,11 @@ const thumb = (it, big = false) => {
       : `<span class="thumb ${big ? "lg" : ""} sealed-th">${sealedLogo(it)}${sealedBadge(it)}</span>`;
   }
   if (!ph && gameOf(it) !== "ygo") { const u = rbImg(it); return `<span class="thumb ${big ? "lg" : ""}">${u ? `<img src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}${rarBadge(it.rarity)}</span>`; }
-  if (ph) return `<span class="thumb ${big ? "lg" : ""} has-photo"><img src="${blobUrl(ph)}" alt="">${rarBadge(it.rarity)}<span class="cam-badge">${ico("camera")}${it.photos.length > 1 ? it.photos.length : ""}</span></span>`;
+  // print chosen by default (artwork recognised, code unread): to check
+  const edq = it.edGuess ? `<span class="rar r-q ed-q" title="Édition à vérifier">Éd ?</span>` : "";
+  if (ph) return `<span class="thumb ${big ? "lg" : ""} has-photo"><img src="${blobUrl(ph)}" alt="">${rarBadge(it.rarity)}${edq}<span class="cam-badge">${ico("camera")}${it.photos.length > 1 ? it.photos.length : ""}</span></span>`;
   const id = cardImgId(it);
-  return `<span class="thumb ${big ? "lg" : ""}">${id ? `<img src="img/${id}.webp" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ""}${rarBadge(it.rarity)}</span>`;
+  return `<span class="thumb ${big ? "lg" : ""}">${id ? `<img src="img/${id}.webp" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ""}${rarBadge(it.rarity)}${edq}</span>`;
 };
 
 function renderLast() {
@@ -2805,17 +2883,17 @@ $("exportDirBtn").addEventListener("click", async () => { try { const d = await 
 renderExportDir();
 /* ================= settings & navigation ================= */
 function bindSettings() {
-  $("setCond").value = settings.cond; $("setLang").value = settings.lang; $("setComment").value = settings.comment;
+  $("setCond").value = settings.cond; $("setLang").value = settings.lang; $("setComment").value = settings.comment; $("setEdition").value = settings.edition;
   $("setPriceTrend").checked = settings.priceTrend; $("setSound").checked = settings.sound; $("setDebug").checked = settings.debug;
   $("setGem").value = settings.gem;
   const save = () => {
     const gem = Math.max(0, Number(String($("setGem").value).replace(",", ".")) || 0);
-    Object.assign(settings, { cond: $("setCond").value, lang: $("setLang").value, comment: $("setComment").value.trim(), priceTrend: $("setPriceTrend").checked, sound: $("setSound").checked, debug: $("setDebug").checked, gem });
+    Object.assign(settings, { cond: $("setCond").value, lang: $("setLang").value, edition: $("setEdition").value, comment: $("setComment").value.trim(), priceTrend: $("setPriceTrend").checked, sound: $("setSound").checked, debug: $("setDebug").checked, gem });
     store.set("cs-settings", settings);
     if (!settings.debug) $("debug").hidden = true;
     renderList();
   };
-  ["setCond", "setLang", "setComment", "setPriceTrend", "setSound", "setDebug", "setGem"].forEach((id) => $(id).addEventListener("change", save));
+  ["setCond", "setLang", "setEdition", "setComment", "setPriceTrend", "setSound", "setDebug", "setGem"].forEach((id) => $(id).addEventListener("change", save));
 }
 let clearArmed = 0;
 $("clearBtn").addEventListener("click", () => {

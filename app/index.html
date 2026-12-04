@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=78">
+<link rel="stylesheet" href="style.css?v=79">
 <link rel="stylesheet" href="theme-galaxy.css?v=78">
 </head>
 <body>
@@ -404,6 +404,9 @@
       <label class="field">Langue si le code n'en indique pas
         <select id="setLang"><option value="French">Français</option><option value="English">Anglais</option><option value="German">Allemand</option><option value="Italian">Italien</option><option value="Spanish">Espagnol</option><option value="Portuguese">Portugais</option></select>
       </label>
+      <label class="field">Édition si le code est illisible (Yu-Gi-Oh, carte reconnue par l'image)
+        <select id="setEdition"><option value="newest">La plus récente</option><option value="cheapest">La moins chère</option></select>
+      </label>
       <label class="field">Commentaire par défaut
         <input id="setComment" placeholder="ex. CM40-01">
       </label>
@@ -523,6 +526,6 @@
 
 <script src="vendor/ort/ort.min.js"></script>
 <script src="vendor/supabase/supabase.js"></script>
-<script type="module" src="app.js?v=78"></script>
+<script type="module" src="app.js?v=79"></script>
 </body>
 </html>

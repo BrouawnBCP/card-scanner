@@ -51,7 +51,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   /** The part of the card around the set code (right, under the artwork), straightened, at full camera
       resolution. The corners found by the detector sit a little inside a Yu-Gi-Oh card, so the area is
       generous and the app's text finder locates the code line in it. */
-  function codeArea(points) {
+  function codeArea(points, source) {
     const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = points;
     const dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
     let g = 0, h = 0;
@@ -64,10 +64,12 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
     const corners = [map(left, top), map(right, top), map(right, bottom), map(left, bottom)];
     const bx = Math.max(0, Math.floor(Math.min(...corners.map((p) => p[0]))) - 2);
     const by = Math.max(0, Math.floor(Math.min(...corners.map((p) => p[1]))) - 2);
-    const bw = Math.min(native.width, Math.ceil(Math.max(...corners.map((p) => p[0]))) + 3) - bx;
-    const bh = Math.min(native.height, Math.ceil(Math.max(...corners.map((p) => p[1]))) + 3) - by;
+    const bw = Math.min(source.videoWidth, Math.ceil(Math.max(...corners.map((p) => p[0]))) + 3) - bx;
+    const bh = Math.min(source.videoHeight, Math.ceil(Math.max(...corners.map((p) => p[1]))) + 3) - by;
     if (bw < 8 || bh < 8) return null;
-    const src = context.getImageData(bx, by, bw, bh).data;
+    native.width = bw; native.height = bh;
+    context.drawImage(source, bx, by, bw, bh, 0, 0, bw, bh);
+    const src = context.getImageData(0, 0, bw, bh).data;
     // enlarged when small: the text finder needs the code bigger (as in the app's own code strip)
     const k = Math.max(1, Math.min(2.5, 960 / (cardW * (right - left))));
     const W = Math.round(cardW * (right - left) * k), Hh = Math.round(cardH * (bottom - top) * k);
@@ -95,12 +97,12 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const width = video.videoWidth, height = video.videoHeight;
       if (!width || !height) return { handled: false };
       const atMs = performance.now();
-      if (native.width !== width || native.height !== height) { native.width = width; native.height = height; }
-      context.drawImage(video, 0, 0);
+      // no full-resolution copy of the frame (heavy in 4K): a 960 px copy for the worker, and later only the
+      // pixels around the set code. The frame is frozen in `native` only when a card is about to be added.
       const scale = Math.min(1, 960 / Math.max(width, height));
       small.width = Math.round(width * scale); small.height = Math.round(height * scale);
       smallContext.imageSmoothingQuality = "high";
-      smallContext.drawImage(native, 0, 0, small.width, small.height);
+      smallContext.drawImage(video, 0, 0, small.width, small.height);
       const pixels = smallContext.getImageData(0, 0, small.width, small.height).data;
       const result = await request({ type: "frame", pixels, width: small.width, height: small.height }, [pixels.buffer]);
       if (!result) return { handled: false };
@@ -122,20 +124,22 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const w = Math.min(width, Math.ceil(Math.max(...points.map((p) => p[0])))) - x;
       const h = Math.min(height, Math.ceil(Math.max(...points.map((p) => p[1])))) - y;
       if (w <= 0 || h <= 0) return { handled: false };
-      const area = codeArea(points);
+      const area = codeArea(points, video);
       if (!area) return { handled: false };
       const res = await readArea(area);
       // only real prints of a candidate card count
       const codes = [...new Set(res.matches.filter((m) => m.region && prints[m.key]?.some((row) => candidates.includes(row[0]))).map((m) => m.code))];
       if (debug) debug.last = { area, texts: res.lines.map((l) => l.text), quad: points };
       if (stopped) return { handled: false };
-      const code = evidence.observe(codes, ++frame, atMs);
+      const seen = evidence.observe(codes, ++frame, atMs);
+      // artwork sure + one code of that very card read cleanly: one read is enough; otherwise two in a row
+      const code = sure && codes.length === 1 ? codes[0] : seen;
       const confirmed = code && codes.includes(code) ? code : null;
       // the card whose prints contain the confirmed code
       const card = confirmed ? candidates.find((c) => matchCard(confirmed, c)) ?? candidates[0] : candidates[0];
       record("visual-read", { codes, confirmed, candidates: candidates.length });
       return { handled: true, confirmed, code: confirmed !== lastCode ? confirmed : null,
-        card, candidates, sure, source: native, rect: { x, y, w, h } };
+        card, candidates, sure, best, source: video, rect: { x, y, w, h } };
     },
   };
 

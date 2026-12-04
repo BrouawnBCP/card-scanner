@@ -173,6 +173,8 @@ input::placeholder{color:var(--faint)}
 .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .thumb .rar{position:absolute;right:-7px;bottom:-6px;min-width:0;height:20px;padding:0 5px;font-size:9.5px;border-radius:6px;box-shadow:0 0 0 2px var(--surface)}
 .thumb:not(:has(img)) .rar{position:static;height:28px;font-size:11px;box-shadow:none}
+/* "Éd ?": print chosen by default by the artwork scanner, to check (top right; the photo badge is top left) */
+.thumb .rar.ed-q,.thumb:not(:has(img)) .rar.ed-q{position:absolute;right:-7px;top:-6px;bottom:auto;height:18px;padding:0 4px;font-size:9px;box-shadow:0 0 0 2px var(--surface)}
 .thumb.lg{width:62px;height:90px;border-radius:6px}
 .thumb.lg .rar{height:22px;font-size:10.5px}
 /* sealed products: expansion logo (or One Piece set code) + product type badge */
