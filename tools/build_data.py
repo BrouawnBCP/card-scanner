@@ -86,7 +86,14 @@ def main():
     # ---- Cardmarket products grouped by expansion ----
     exp_products = collections.defaultdict(lambda: collections.defaultdict(list))  # idExp -> norm name -> [idProduct]
     exp_names = collections.defaultdict(set)
+    # Cardmarket names the versions of one card in a set "Name (V.2 - Platinum Secret Rare)": the rarity in the
+    # version label tells the products apart (without it, a chosen rarity had no product id in the CSV)
+    version_rarity, product_name = {}, {}
     for p in products:
+        product_name[p["idProduct"]] = p["name"]
+        v = re.search(r"\(V\.\d+\s*-\s*([^)]*)\)\s*$", p["name"])
+        if v:
+            version_rarity[p["idProduct"]] = norm(v.group(1))
         nn = norm(re.sub(r"\s*\(V\.\d+.*?\)\s*$", "", p["name"]))
         exp_products[p["idExpansion"]][nn].append(p["idProduct"])
         exp_names[p["idExpansion"]].add(nn)
@@ -114,7 +121,8 @@ def main():
             set_exp[sn] = [e for e in votes if sim(e) >= 0.85 * sim(best) and votes[e] / len(names) >= 0.5 * score]
 
     # ---- assign product ids ----
-    linked = ambiguous = 0
+    linked = ambiguous = by_name = 0
+    unresolved = []
     for key, lst in prints.items():
         for e in lst:
             sn = setnames[e[1]]
@@ -127,12 +135,17 @@ def main():
                 continue
             e[4] = len(ids)
             hit = [i for i in ids if overrides.get(i) == e[2]]
+            named = [i for i in ids if version_rarity.get(i) == norm(e[2])]
             if len(ids) == 1:
                 e[3] = ids[0]; linked += 1
             elif len(hit) == 1:
                 e[3] = hit[0]; linked += 1
+            elif len(named) == 1:
+                e[3] = named[0]; linked += 1; by_name += 1
             else:
                 e[3] = ids[:8]; ambiguous += 1   # candidates: the app shows a price range
+                if len(unresolved) < 12:
+                    unresolved.append(f"{key} {e[2]} -> " + " | ".join(product_name.get(i, "?") for i in ids[:4]))
 
     # ---- prices for the products we use ----
     used = set()
@@ -149,7 +162,10 @@ def main():
     json.dump(out, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     total = sum(len(l) for l in prints.values())
     print(f"cards {len(cards)} | prints {total} | sets matched {len(set_exp)}/{len(set_cards)} | "
-          f"linked {linked} | multi-version {ambiguous} | prices {len(prices)} | {os.path.getsize(a.out)//1024} KB")
+          f"linked {linked} (by version name {by_name}) | multi-version {ambiguous} | prices {len(prices)} | {os.path.getsize(a.out)//1024} KB")
+    # a few prints still without a single product, with the Cardmarket names (shows in the workflow log)
+    for u in unresolved:
+        print("  plusieurs produits :", u)
 
 
 if __name__ == "__main__":

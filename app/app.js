@@ -2950,11 +2950,23 @@ $("sessionTitle").addEventListener("change", (e) => {
 /* ================= export ================= */
 const HEAD = ["cardmarketId", "quantity", "name", "set", "setCode", "cn", "condition", "language", "isFirstEd", "isSigned", "price", "comment", "nameDE", "nameES", "nameFR", "nameIT", "rarity", "listedAt"];
 const q = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+/** The Cardmarket product id of an item, or "" when it is not known. With the rarity chosen, the current
+    database is asked again: cards saved before it could tell the versions apart get their id at export. */
+function cmIdOf(it) {
+  if (typeof it.cm === "number" && it.cm) return it.cm;
+  if (Array.isArray(it.cm) && it.cm.length === 1) return it.cm[0];
+  if (!it.rarity || isSealed(it)) return "";
+  const D = dataFor(gameOf(it)), rows = D?.prints?.[it.key] || [];
+  const row = rows.find((r) => r[0] === it.card && r[2] === it.rarity);
+  if (!row) return "";
+  if (typeof row[3] === "number" && row[3]) { it.cm = row[3]; return row[3]; }
+  return Array.isArray(row[3]) && row[3].length === 1 ? row[3][0] : "";
+}
 function buildCsv(list = listSource()) {
   const rows = new Map();
   for (const it of list) {
     if (!it.rarity) continue;
-    const id = typeof it.cm === "number" ? it.cm : "";
+    const id = cmIdOf(it);
     let price = it.price;
     if (!price && settings.priceTrend && id) price = shownPrice(priceRow(id)) ?? "";
     const k = [id || it.key, it.rarity, it.lang, it.firstEd, !!it.foil, it.condition, price, it.comment].join("|");
