@@ -14,7 +14,7 @@ const CONFUSED = new Set(["O0", "Q0", "D0", "U0", "I1", "L1", "J1", "T7", "Z2", 
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
 export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip } = {}) {
-  const worker = new Worker(new URL("./visual-scan/embed-worker.js?v=1", import.meta.url));
+  const worker = new Worker(new URL("./visual-scan/embed-worker.js?v=2", import.meta.url));
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
   const small = document.createElement("canvas");

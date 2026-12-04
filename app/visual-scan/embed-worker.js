@@ -21,11 +21,14 @@ function half(u) {                                // float16 -> float32
 // Bump when a model or the index is rebuilt (the service worker keeps them by URL).
 const V = "?v=1";
 async function init(base) {
+  // the index is completed each night with the new cards: its small description (ids + hash) is always asked
+  // to the server, the 7 MB index itself is kept by the phone until its hash changes
+  const metaP = fetch(base + "models/index-ygo.json", { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); });
   const [p, e, meta, bin] = await Promise.all([
     ort.InferenceSession.create(base + "models/card-pose.onnx" + V, { executionProviders: ["wasm"] }),
     ort.InferenceSession.create(base + "models/card-embed-ygo.onnx" + V, { executionProviders: ["wasm"] }),
-    fetch(base + "models/index-ygo.json" + V).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); }),
-    fetch(base + "models/index-ygo.bin" + V).then((r) => { if (!r.ok) throw new Error("index-ygo.bin"); return r.arrayBuffer(); }),
+    metaP,
+    metaP.then((m) => fetch(base + "models/index-ygo.bin?h=" + (m.hash || V.slice(3)))).then((r) => { if (!r.ok) throw new Error("index-ygo.bin"); return r.arrayBuffer(); }),
   ]);
   pose = p; embed = e; ids = meta.ids; dim = meta.dim;
   const raw = new Uint16Array(bin), table = new Float32Array(65536);

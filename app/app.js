@@ -924,7 +924,7 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=24").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=25").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);

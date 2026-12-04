@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "30 4 * * *"   # chaque nuit : cotes Cardmarket, nouvelles cartes et leurs vignettes
+    - cron: "30 4 * * *"   # chaque nuit : cotes Cardmarket, nouvelles cartes, leurs vignettes et l'index d'illustrations
   workflow_dispatch:
 
 permissions:
@@ -74,6 +74,21 @@ jobs:
           mkdir -p app/img
           cp imgrepo/*.webp app/img/ 2>/dev/null || true
           echo "$(ls app/img | wc -l) vignettes publiées"
+
+      # Les cartes ajoutées à la base depuis la construction de l'index d'illustrations y sont ajoutées, pour
+      # que le scanner par l'image les reconnaisse aussi. Leurs illustrations sont gardées sur la branche
+      # card-images (dossier art/) : téléchargées une seule fois chez YGOPRODeck. En cas d'échec, l'index de
+      # base est publié tel quel.
+      - name: Index des illustrations (nouvelles cartes Yu-Gi-Oh)
+        run: |
+          pip install --quiet onnxruntime numpy pillow
+          python tools/build_visual_index.py --data app/data/cards.json --models app/models --art imgrepo/art --thumbs imgrepo || \
+            { git checkout -- app/models; echo "Index d'illustrations non complété ce soir"; }
+          git -C imgrepo add -A
+          if ! git -C imgrepo diff --cached --quiet; then
+            git -C imgrepo commit --quiet -m "Illustrations $(date -u +%F)"
+            git -C imgrepo push --quiet origin card-images
+          fi
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

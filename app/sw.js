@@ -1,6 +1,6 @@
 // Offline support: app files are served network-first (updates show up when online),
 // the OCR engine is cache-first (large and versioned), the card data network-first.
-const CACHE = "card-scanner-v81";
+const CACHE = "card-scanner-v82";
 const SHELL = ["./", "index.html", "style.css", "theme-galaxy.css", "app.js", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/logo.png", "icons/brands/cardmarket.png", "icons/brands/vinted.png", "icons/games/yugioh.png", "icons/games/riftbound.svg", "icons/games/onepiece.png", "data/cards.json"];
 // ort-wasm.wasm (no SIMD) is only fetched by old phones, so it is cached on first use instead.
 const VENDOR = ["vendor/ort/ort.min.js", "vendor/ort/ort-wasm-simd.wasm", "vendor/paddle/det.onnx", "vendor/paddle/rec.onnx", "vendor/paddle/keys.txt", "vendor/supabase/supabase.js"];
@@ -24,7 +24,9 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
   if (url.pathname.includes("/img/")) { e.respondWith(cacheFirst(e.request, IMG_CACHE)); return; }
-  if (url.pathname.includes("/models/") || url.pathname.includes("/vendor/ort-1.31/")) { e.respondWith(cacheFirst(e.request, MODEL_CACHE)); return; }
+  // models and index: kept by URL (a new version gets a new ?v= / ?h=); index-ygo.json (the list of the
+  // index's cards and its hash) goes the normal network-first way below
+  if ((url.pathname.includes("/models/") && !url.pathname.endsWith(".json")) || url.pathname.includes("/vendor/ort-1.31/")) { e.respondWith(cacheFirst(e.request, MODEL_CACHE)); return; }
   if (url.pathname.includes("/vendor/")) { e.respondWith(cacheFirst(e.request, CACHE)); return; }
   // no-cache: always ask GitHub Pages whether the file changed (its HTTP cache lasts 10 min).
   e.respondWith(fetch(e.request.url, { cache: "no-cache", credentials: "same-origin" }).then((res) => {
