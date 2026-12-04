@@ -905,6 +905,7 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 
 function releaseVisualScanner() {
   visualGeneration++;
+  const cv = $("cardOutline"); cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
   visualScanner?.stop();
   visualScanner = visualWarmup = null;
   visualEngaged = false;
@@ -913,7 +914,7 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=16").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=17").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -964,15 +965,34 @@ function commitVisualGuess(card, scanner, scanSession) {
   setStatus(`Ajoutée : <span class="code">${esc(match.code)}</span> ${esc(it.nameFR)} · édition à vérifier${addedPrice(it)}`);
   return true;
 }
-/** Artwork unsure between a few cards: show them, the person taps the right one. */
+/** Artwork unsure between a few cards: a compact strip under the status (it never covers the buttons). */
 function askVisualCard(cands) {
   const box = $("pick");
   box.dataset.mode = "card"; box.dataset.id = "";
+  $("scanHint").hidden = true;
   box.innerHTML = `<div class="pick-card" role="dialog" aria-label="Choisir la carte">
-    <p class="pick-title">Quelle carte ?</p>
-    <div class="pick-list">${cands.slice(0, 3).map((c) => { const [en, fr, id] = DATA.cards[c]; return `<button type="button" class="pick-opt" data-card="${c}">${id ? `<img class="pick-img" src="img/${id}.webp" alt="" loading="lazy" onerror="this.remove()">` : ""}<span class="pick-rar">${esc(fr || en)}</span></button>`; }).join("")}</div>
-    <button type="button" class="pick-later" data-later="1">Aucune</button></div>`;
+    <div class="pick-head"><p class="pick-title">Quelle carte ?</p><button type="button" class="pick-later" data-later="1">Aucune</button></div>
+    <div class="pick-list">${cands.slice(0, 3).map((c) => { const [en, fr, id] = DATA.cards[c]; return `<button type="button" class="pick-opt" data-card="${c}">${id ? `<img class="pick-img" src="img/${id}.webp" alt="" loading="lazy" onerror="this.remove()">` : ""}<span class="pick-rar">${esc(fr || en)}</span></button>`; }).join("")}</div></div>`;
   box.hidden = false;
+}
+/** Outline of the card found by the artwork scanner, drawn over the video (green once added or confirmed). */
+function drawCardOutline(quad, done) {
+  const cv = $("cardOutline"), st = $("stage").getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(st.width * dpr) || cv.height !== Math.round(st.height * dpr)) { cv.width = Math.round(st.width * dpr); cv.height = Math.round(st.height * dpr); }
+  const g = cv.getContext("2d");
+  g.clearRect(0, 0, cv.width, cv.height);
+  const vw = cam.videoWidth, vh = cam.videoHeight;
+  if (!quad || !vw || !vh) return;
+  // the video fills the stage (object-fit: cover): same mapping as guideInVideo(), the other way round
+  const s = Math.max(st.width / vw, st.height / vh), ox = (st.width - vw * s) / 2, oy = (st.height - vh * s) / 2;
+  g.save(); g.scale(dpr, dpr);
+  g.beginPath();
+  quad.forEach(([x, y], i) => (i ? g.lineTo : g.moveTo).call(g, x * s + ox, y * s + oy));
+  g.closePath();
+  g.lineWidth = 3; g.lineJoin = "round";
+  g.strokeStyle = done ? "rgba(70,220,140,.95)" : "rgba(255,255,255,.85)";
+  g.shadowColor = "rgba(0,0,0,.5)"; g.shadowBlur = 6;
+  g.stroke(); g.restore();
 }
 
 /** One visual read. true = the frame is handled (skip the ordinary OCR), false = go on with the ordinary OCR. */
@@ -991,6 +1011,7 @@ async function scanVisualCard() {
       $("debug").hidden = false;
       $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
     }
+    drawCardOutline(result.handled ? result.quad : null, result.confirmed || visual.done === result.card);
     if (!result.handled) {
       if (result.released) { visual.done = null; visual.card = null; }
       return false;
@@ -1005,7 +1026,7 @@ async function scanVisualCard() {
         // the code has priority: the default print is only used when it stays unreadable
         if (now - visual.since >= VISUAL_WAIT_MS && visual.tries >= 2) commitVisualGuess(result.card, scanner, scanSession);
         else { const [en, fr] = DATA.cards[result.card]; setStatus(`${esc(fr || en)} — lecture du code…`); }
-      } else if (result.best >= VISUAL_ASK_SCORE && now - visual.since >= VISUAL_PICK_MS && !visual.asked && $("pick").hidden) {
+      } else if (result.best >= VISUAL_ASK_SCORE && visual.tries >= 3 && now - visual.since >= VISUAL_PICK_MS && !visual.asked && $("pick").hidden) {
         visual.asked = true; askVisualCard(result.candidates);
         setStatus("Carte incertaine : choisis-la");
       } else setStatus("Reconnaissance…");
@@ -3670,6 +3691,6 @@ bindSettings(); renderList(); renderSessionBar(); renderLast(); renderAccount();
 if (!sb) route();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 window.__cs = { // debug helpers
-  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, getEngine, readCodeArea, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
+  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, getEngine, readCodeArea, askVisualCard, askVersion, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
   async testStream(s) { stream = s; video.srcObject = s; await video.play(); await getEngine(); scanning = wantScan = true; reads = []; changed = true; loop(); },
 };

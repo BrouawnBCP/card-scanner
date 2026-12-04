@@ -109,7 +109,13 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const top = result.top.map((t) => ({ card: cardOfId.get(t.id), score: t.score })).filter((t) => t.card !== undefined);
       const best = top[0]?.score ?? 0, sure = top.length > 1 && best - top[1].score >= SURE_GAP;
       record("visual-frame", { best: +best.toFixed(3), sure, posed: result.posed, poseMs: result.poseMs, embedMs: result.embedMs });
-      if (best < MIN_SCORE) {
+      // the corners must outline something card-shaped and big enough: on an empty table the detector still
+      // returns a shape, and a plain artwork can then look similar
+      const pts = result.quad.map(([x, y]) => [x * width, y * height]);
+      const side = (a, b) => Math.hypot(pts[a][0] - pts[b][0], pts[a][1] - pts[b][1]);
+      const qw = (side(0, 1) + side(3, 2)) / 2, qh = (side(0, 3) + side(1, 2)) / 2;
+      const cardLike = qh > 0 && qw / qh > 0.55 && qw / qh < 0.95 && qh > 0.2 * Math.max(width, height);
+      if (best < MIN_SCORE || !cardLike) {
         absentSince ??= atMs;
         const released = atMs - absentSince >= 2000;
         if (released) lastCode = null;
@@ -141,7 +147,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const card = confirmed ? candidates.find((c) => matchCard(confirmed, c)) ?? candidates[0] : candidates[0];
       record("visual-read", { codes, confirmed, candidates: candidates.length });
       return { handled: true, confirmed, code: confirmed !== lastCode ? confirmed : null,
-        card, candidates, sure, best, source: video, rect: { x, y, w, h },
+        card, candidates, sure, best, source: video, rect: { x, y, w, h }, quad: points,
         times: { pose: result.poseMs, embed: result.embedMs, ocr: ocrMs, total: Math.round(performance.now() - atMs) } };
     },
   };

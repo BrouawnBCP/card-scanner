@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=79">
+<link rel="stylesheet" href="style.css?v=80">
 <link rel="stylesheet" href="theme-galaxy.css?v=78">
 </head>
 <body>
@@ -157,6 +157,7 @@
     </div>
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay></video>
+      <canvas class="card-outline" id="cardOutline" aria-hidden="true"></canvas>
       <div class="guide" id="guide" aria-hidden="true">
         <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
         <span class="scanline"></span>
@@ -526,6 +527,6 @@
 
 <script src="vendor/ort/ort.min.js"></script>
 <script src="vendor/supabase/supabase.js"></script>
-<script type="module" src="app.js?v=81"></script>
+<script type="module" src="app.js?v=82"></script>
 </body>
 </html>
