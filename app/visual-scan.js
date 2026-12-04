@@ -6,6 +6,7 @@ import { CodeEvidence } from "./visual-scan/code-evidence.js";
 const MIN_SCORE = 0.38;   // below: no known card in front of the camera
 const SURE_GAP = 0.07;    // top 1 ahead of top 2 by this much: the artwork alone is reliable
 const NEAR = 0.07;        // otherwise, every candidate within this distance of the top 1 is kept (max 5)
+const CODE_MIN_SCORE = 0.5; // below: likely the background, the code is not read
 const LANGS = ["EN", "FR", "DE", "IT", "PT", "SP"]; // languages a set code can carry
 let keysOfCard = null;    // card index -> its set-code keys (built once from the prints)
 // characters the OCR mixes up: reading one for the other costs half a mistake when matching a code
@@ -134,6 +135,12 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const w = Math.min(width, Math.ceil(Math.max(...points.map((p) => p[0])))) - x;
       const h = Math.min(height, Math.ceil(Math.max(...points.map((p) => p[1])))) - y;
       if (w <= 0 || h <= 0) return { handled: false };
+      // a weak match is most often the background between two cards (scores 0.39–0.50 on recorded sessions,
+      // real cards ≥ 0.6 when held close): no code reading there, the next card is looked for sooner
+      if (best < CODE_MIN_SCORE) {
+        return { handled: true, confirmed: null, code: null, card: candidates[0], candidates, sure: false, best, source: video,
+          rect: { x, y, w, h }, quad: points, times: { pose: result.poseMs, embed: result.embedMs, ocr: 0, total: Math.round(performance.now() - atMs) } };
+      }
       const area = codeArea(points, video);
       if (!area) return { handled: false };
       const t2 = performance.now();
@@ -224,8 +231,9 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   }
 
   function matchCard(code, card) {
-    const m = /^([A-Z0-9]+)-[A-Z]*(\d+)$/.exec(code);
-    const rows = m && prints[`${m[1]}-${m[2]}`];
+    // the number may start with a letter (L26D-ENX21 -> key L26D-X21)
+    const m = /^([A-Z0-9]+)-(EN|FR|DE|IT|PT|SP|E|F|G|D|I|P|S)?([A-Z]?\d+[A-Z]?)$/.exec(code);
+    const rows = m && prints[`${m[1]}-${m[3]}`];
     return !!rows?.some((row) => row[0] === card);
   }
 }

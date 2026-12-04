@@ -40,7 +40,11 @@ def fetch(url, cache, name):
 
 
 def split_code(code):
-    m = re.match(r"^([A-Z0-9]+)-([A-Z]{0,2})(\d+[A-Z]?)$", code.strip().upper())
+    # the number may start with a letter in the "Legendary Decks" sets (L26D-ENX21, LAVD-ENL22): they used to
+    # be dropped, so those prints were missing from the app
+    code = code.strip().upper()
+    m = re.match(r"^([A-Z0-9]+)-(EN|FR|DE|IT|PT|SP|ES|JP|KR|AE|E|F|G|D|I|P|S|)([A-Z]?\d+[A-Z]?)$", code) \
+        or re.match(r"^([A-Z0-9]+)-([A-Z]{0,2})(\d+[A-Z]?)$", code)
     return (m.group(1), m.group(3)) if m else (None, None)
 
 

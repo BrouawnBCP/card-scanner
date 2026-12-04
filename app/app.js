@@ -305,16 +305,23 @@ function parseSuffix(s) {
 function tryCode(pre, suf, out, hyphen = false) {
   pre = pre.replace(/[^A-Z0-9]/g, ""); suf = suf.replace(/[^A-Z0-9]/g, "");
   if (pre.length < 2 || pre.length > 5) return;
-  const sx = parseSuffix(suf); if (!sx) return;
   const found = [];
-  for (const pv of prefixVariants(pre, hyphen && /^[A-Z]{2}\d{3}$/.test(suf) && !!REGION[suf.slice(0, 2)])) for (const n of sx.nums) {
+  // "Legendary Decks" numbers start with a letter: L26D-ENX21, LAVD-ENL22 (key "L26D-X21")
+  const lm = /^([A-Z]{1,2})([A-Z]\d{2,3})$/.exec(suf);
+  if (lm && REGION[lm[1]]) for (const pv of prefixVariants(pre)) {
+    const key = pv + "-" + lm[2];
+    if (DATA.prints[key]) found.push({ key, code: `${pv}-${lm[1]}${lm[2]}`, region: lm[1] });
+  }
+  const sx = found.length ? null : parseSuffix(suf);
+  if (!sx && !found.length) return;
+  if (sx) for (const pv of prefixVariants(pre, hyphen && /^[A-Z]{2}\d{3}$/.test(suf) && !!REGION[suf.slice(0, 2)])) for (const n of sx.nums) {
     const key = pv + "-" + n;
     if (DATA.prints[key]) found.push({ key, code: `${pv}-${sx.region}${n}`, region: sx.region });
   }
   // Several real codes fit the same blurry read: flag them so a single read never decides.
   // "exact": read as printed, no character had to be corrected, so one read is enough.
   for (const f of found) if (!out.some((o) => o.key === f.key))
-    out.push({ ...f, unsure: found.length > 1, exact: found.length === 1 && sx.clean && f.key.startsWith(pre + "-") });
+    out.push({ ...f, unsure: found.length > 1, exact: found.length === 1 && (sx ? sx.clean : true) && f.key.startsWith(pre + "-") });
 }
 /** All real set codes found in a block of OCR text, best first. */
 function matchAll(text) {
@@ -917,7 +924,7 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=23").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=24").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
