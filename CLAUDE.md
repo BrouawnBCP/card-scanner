@@ -11,6 +11,8 @@ il demande « commit » quand il valide.
 ## Commandes
 
 - Données : `python tools/build_data.py` (et `build_onepiece.py`, `build_pokemon.py`, `build_riftbound.py`).
+- Identifiants Cardmarket exacts (Yu-Gi-Oh) : `python tools/import_cm_catalog.py <catalogue.csv>` →
+  `tools/cardmarket_ids.json` (commité, lu par `build_data.py`) ; à refaire avec un catalogue à jour de temps en temps.
 - Serveur local : `python -m http.server 8766 --directory app` (config `card-scanner` de
   `.claude/launch.json`), puis http://localhost:8766.
 - Retours des testeurs : `python tools/discord_feedback.py [--since AAAA-MM-JJ]` → `feedback/discord.md`.

@@ -240,6 +240,30 @@ function applyCandidate(it, c) {
   it.card = c.card; it.nameEN = D.cards[c.card][0]; it.nameFR = D.cards[c.card][1] || it.nameEN;
   it.set = c.set; it.rarity = c.rarity; it.cm = c.cm;
 }
+/* Several Cardmarket product pages for the same code AND rarity (data row [.., [ids], n, [V numbers]]): the
+   original print and its 25th anniversary reprint (PSV-088 Common), or alternate artworks (26LP-011 Ultra Rare
+   V.1 / V.2). Only these cards ask "Quelle version ?". */
+function versionRow(it) {
+  if (!it.rarity || isSealed(it)) return null;
+  const row = (dataFor(gameOf(it))?.prints?.[it.key] || []).find((r) => r[0] === it.card && r[2] === it.rarity);
+  return row && Array.isArray(row[3]) && row[3].length > 1 && Array.isArray(row[5]) ? row : null;
+}
+/** Two pages far apart in Cardmarket ids: an old print and a much later reprint; otherwise "Version n". */
+function versionLabels(row) {
+  const ids = row[3], lo = Math.min(...ids), hi = Math.max(...ids);
+  if (ids.length === 2 && hi - lo > 150000) return ids.map((i) => (i === lo ? "Originale" : "Réédition"));
+  return row[5].map((v, i) => (v ? `Version ${v}` : `Version ${i + 1}`));
+}
+/** Version still to choose (the export then uses the default edition setting). */
+const versionTodo = (it) => !(typeof it.cm === "number" && it.cm) && !!versionRow(it);
+function versionChips(it) {
+  const row = versionRow(it); if (!row) return "";
+  const labels = versionLabels(row);
+  return `${versionTodo(it) ? `<span class="ask">Quelle version ?</span>` : ""}<div class="chips">${row[3].map((id, i) => {
+    const p = cmPrice(id);
+    return `<button class="chip ${it.cm === id ? "on" : ""}" data-ver="${id}">${esc(labels[i])}${p ? ` · ${esc(pricePlain(p))}` : ""}</button>`;
+  }).join("")}</div>`;
+}
 let scanFoil = false; // Riftbound scan button "Foil": off by default, on = scanned cards count as Foil
 /** Build an item from a matched code {key, code, region}. */
 function makeItem(m, extra = {}) {
@@ -2239,7 +2263,7 @@ const thumb = (it, big = false) => {
   }
   if (!ph && gameOf(it) !== "ygo") { const u = rbImg(it); return `<span class="thumb ${big ? "lg" : ""}">${u ? `<img src="${esc(u)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}${rarBadge(it.rarity)}</span>`; }
   // print chosen by default (artwork recognised, code unread): to check
-  const edq = it.edGuess ? `<span class="rar r-q ed-q" title="Édition à vérifier">Éd ?</span>` : "";
+  const edq = it.edGuess || versionTodo(it) ? `<span class="rar r-q ed-q" title="Édition à vérifier">Éd ?</span>` : "";
   if (ph) return `<span class="thumb ${big ? "lg" : ""} has-photo"><img src="${blobUrl(ph)}" alt="">${rarBadge(it.rarity)}${edq}<span class="cam-badge">${ico("camera")}${it.photos.length > 1 ? it.photos.length : ""}</span></span>`;
   const id = cardImgId(it);
   return `<span class="thumb ${big ? "lg" : ""}">${id ? `<img src="img/${id}.webp" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ""}${rarBadge(it.rarity)}${edq}</span>`;
@@ -2265,6 +2289,7 @@ function renderLast() {
     </div>
     ${it.cands.length > 1 ? `${it.rarity ? "" : `<span class="ask">Quelle rareté ?</span>`}
       <div class="chips">${it.cands.map((c) => `<button class="chip ${c.rarity === it.rarity ? "on" : ""}" data-rar="${esc(c.rarity)}">${esc(c.rarity)}</button>`).join("")}</div>` : ""}
+    ${versionChips(it)}
     <div class="actions">
       ${gameOf(it) !== "ygo" ? "" : `<button class="chip ${it.firstEd ? "on" : ""}" data-act="ed" aria-pressed="${it.firstEd}" aria-label="1re édition" title="1re édition">1re éd.</button>`}
       ${foilBtn(it)}
@@ -2277,6 +2302,7 @@ $("last").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   const it = lastAdded && items.find((x) => x.id === lastAdded.id); if (!it) return;
   if (b.dataset.rar) setRarity(it, b.dataset.rar);
+  else if (b.dataset.ver) it.cm = Number(b.dataset.ver);
   else if (b.dataset.act === "ed") it.firstEd = !it.firstEd;
   else if (b.dataset.act === "foil") it.foil = !it.foil;
   else if (b.dataset.act === "plus") { it.qty += 1; lastAdded.merged = true; }
@@ -2293,6 +2319,22 @@ const rarClass = (r) => (RAR[r] || [null, "r-c"])[1];
 
 /* ----- my Cardmarket stock (imported CSV, kept on this device) ----- */
 let STOCK = store.get("cs-stock", null);
+/* Cardmarket product id of each print + rarity, learned from the Cardmarket exports imported here (stock in
+   Réglages, or a CSV imported as a session). The public Cardmarket catalogue names all versions of a card the
+   same ("A Case for K9" ×4) and has no rarity, so it cannot tell them apart; the exports can
+   ("A Case for K9" (V.1 - Super Rare) = 837591). Kept on this phone, added to at each import. */
+let CMIDS = store.get("cs-cmids", {});
+function learnCmIds(rows, col) {
+  let n = 0;
+  for (const r of rows) {
+    const id = parseInt(r[col.id], 10), set = r[col.set], cn = r[col.cn], rar = r[col.rar];
+    if (!id || !set || !cn || !rar) continue;
+    const k = stockKey(set, cn, rar);
+    if (CMIDS[k] !== id) { CMIDS[k] = id; n++; }
+  }
+  if (n) store.set("cs-cmids", CMIDS);
+  return n;
+}
 const stockKey = (setCode, cn, rarity) => `${String(setCode).toUpperCase().replace(/-[A-Z]$/, "")}-${cn}|${rarity}`;
 function stockOf(it) {
   if (!STOCK) return null;
@@ -2329,13 +2371,14 @@ function importStock(text) {
   }
   STOCK = { at: Date.now(), lines: rows.length, cards: n, byId, byKey };
   if (!store.set("cs-stock", STOCK)) throw new Error("storage");
+  if (ci.set >= 0 && ci.cn >= 0 && ci.rar >= 0) learnCmIds(rows, ci);
 }
 function renderStockInfo() {
   $("stockClear").hidden = !STOCK;
   $("stockLabel").firstChild.textContent = STOCK ? "Importer un export plus récent" : "Importer mon export (CSV)";
   $("stockInfo").textContent = STOCK
     ? `${STOCK.cards.toLocaleString("fr-FR")} cartes en stock (${STOCK.lines.toLocaleString("fr-FR")} lignes), importé le ${new Date(STOCK.at).toLocaleDateString("fr-FR")}.`
-    : "Importe l'export de ton stock pour voir, sur chaque carte scannée, combien tu en as déjà en vente.";
+    : "Importe l'export de ton stock pour voir, sur chaque carte scannée, combien tu en as déjà en vente, et pour que tes exports CSV aient l'identifiant Cardmarket exact de chaque version.";
 }
 $("stockFile").addEventListener("change", async (e) => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
@@ -2494,6 +2537,8 @@ function editPanel(it) {
   if (isSealed(it)) return sealedPanel(it);
   return `<div class="edit">
     ${it.cands.length > 1 ? `<label class="full">Rareté<select data-f="rarity">${it.rarity ? "" : `<option value="">À choisir…</option>`}${it.cands.map((c) => `<option ${c.rarity === it.rarity ? "selected" : ""}>${esc(c.rarity)}</option>`).join("")}</select></label>` : ""}
+    ${(() => { const row = versionRow(it); if (!row) return ""; const l = versionLabels(row);
+      return `<label class="full">Version<select data-f="ver">${versionTodo(it) ? `<option value="">À choisir…</option>` : ""}${row[3].map((id, i) => `<option value="${id}" ${it.cm === id ? "selected" : ""}>${esc(l[i])}${cmPrice(id) ? ` · ${esc(pricePlain(cmPrice(id)))}` : ""}</option>`).join("")}</select></label>`; })()}
     <label>État<select data-f="condition">${COND.map((c) => `<option ${c === it.condition ? "selected" : ""}>${c}</option>`).join("")}</select></label>
     <label>Langue<select data-f="lang">${LANGS.map((l) => `<option value="${l}" ${l === it.lang ? "selected" : ""}>${LANG_SHORT[l]}</option>`).join("")}</select></label>
     <label>Prix de vente<input data-f="price" inputmode="decimal" placeholder="€" value="${esc(it.price)}"></label>
@@ -2539,6 +2584,7 @@ $("list").addEventListener("click", (e) => {
 $("list").addEventListener("change", (e) => {
   const f = e.target.dataset.f; const it = itemOf(e.target); if (!f || !it) return;
   if (f === "rarity") setRarity(it, e.target.value);
+  else if (f === "ver") { if (e.target.value) it.cm = Number(e.target.value); }
   else if (f === "price") it.price = e.target.value.trim().replace(",", ".");
   else it[f] = e.target.value.trim();
   saveItems(); renderLast();
@@ -2654,7 +2700,8 @@ $("cardPage").addEventListener("change", (e) => {
     if (f === "rarity") {
       setRarity(it, e.target.value);
       if (!items.includes(it)) { const twin = items.find((x) => mergeKey(x) === mergeKey(it)); if (twin) cardPg.id = twin.id; }
-    } else if (f === "price") it.price = e.target.value.trim().replace(",", ".");
+    } else if (f === "ver") { if (e.target.value) it.cm = Number(e.target.value); }
+    else if (f === "price") it.price = e.target.value.trim().replace(",", ".");
     else it[f] = e.target.value.trim();
   });
 });
@@ -2847,6 +2894,8 @@ function importListings(text) {
   const rows = parseCsv(text.replace(/^﻿/, ""));
   const head = (rows.shift() || []).map((h) => h.trim());
   if (!head.includes("cardmarketId") || !head.includes("quantity")) throw new Error("format");
+  const col = (n) => head.indexOf(n), ci = { id: col("cardmarketId"), set: col("setCode"), cn: col("cn"), rar: col("rarity") };
+  if (ci.set >= 0 && ci.cn >= 0 && ci.rar >= 0) learnCmIds(rows, ci);
   const its = rows.map((r) => itemFromCsv(Object.fromEntries(head.map((h, i) => [h, r[i]])))).filter((it) => it.qty > 0);
   if (!its.length) throw new Error("empty");
   const d = new Date();
@@ -2958,9 +3007,19 @@ function cmIdOf(it) {
   if (!it.rarity || isSealed(it)) return "";
   const D = dataFor(gameOf(it)), rows = D?.prints?.[it.key] || [];
   const row = rows.find((r) => r[0] === it.card && r[2] === it.rarity);
-  if (!row) return "";
-  if (typeof row[3] === "number" && row[3]) { it.cm = row[3]; return row[3]; }
-  return Array.isArray(row[3]) && row[3].length === 1 ? row[3][0] : "";
+  if (row && typeof row[3] === "number" && row[3]) { it.cm = row[3]; return row[3]; }
+  if (row && Array.isArray(row[3]) && row[3].length === 1) return row[3][0];
+  // version not chosen (original / reprint, alternate artworks): the default edition setting
+  if (versionRow(it)) {
+    const ids = row[3];
+    if (settings.edition === "cheapest") { const lo = (i) => cmPrice(i)?.lo ?? Infinity; return ids.reduce((a, b) => (lo(b) < lo(a) ? b : a)); }
+    return Math.max(...ids);
+  }
+  // learned from an imported Cardmarket export (same set code, number and rarity), and one of the products
+  // the database lists for this print
+  const learned = CMIDS[stockKey(it.prefix, it.cn, it.rarity)];
+  if (learned && (!row || !Array.isArray(row[3]) || row[3].includes(learned) || row[4] > row[3].length)) { it.cm = learned; return learned; }
+  return "";
 }
 function buildCsv(list = listSource()) {
   const rows = new Map();
