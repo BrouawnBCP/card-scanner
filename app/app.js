@@ -897,7 +897,7 @@ function showHint(kind) {
   if (choice === "reference" || choice === "visuel") { settings.visualScan = choice === "visuel"; store.set("cs-settings", settings); }
 }
 const visualOn = () => settings.visualScan !== false && game === "ygo";
-let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false;
+let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, visualMisses = 0;
 
 function releaseVisualScanner() {
   visualGeneration++;
@@ -932,6 +932,13 @@ async function scanVisualCard() {
       if (result.released) { visualEngaged = false; failStreak = 0; }
       return false;
     }
+    if (!result.code && !result.confirmed) {
+      // card recognised but its code unread: after 3 such frames, let the ordinary reading try again
+      if (++visualMisses >= 3) { visualMisses = 0; visualEngaged = false; failStreak = 0; return false; }
+      setStatus("Vérification du code…");
+      return true;
+    }
+    visualMisses = 0;
     if (!result.code) {
       // same card still confirmed: use the visual frame to look for a missed "1st Edition" mention
       if (result.confirmed && last?.code === result.confirmed && last.itemId && last.edPending > 0) {
@@ -971,8 +978,9 @@ async function scanVisualCard() {
 
 async function scanFrame() {
   if (!cam.videoWidth) { await sleep(100); return; }
-  // Yu-Gi-Oh: the artwork scanner goes first; the ordinary OCR only runs when it sees no known card.
-  if (visualOn() && !replaying) {
+  // Yu-Gi-Oh: the ordinary reading goes first (fastest on clean cards); the artwork scanner takes over
+  // after one failed read and hands back after 3 frames without a code (see scanVisualCard).
+  if (visualOn() && !replaying && (failStreak >= 1 || visualEngaged)) {
     visualEngaged = true;
     if (await scanVisualCard()) return;
   }
