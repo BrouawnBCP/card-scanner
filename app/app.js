@@ -917,7 +917,7 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=20").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=23").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -1041,7 +1041,13 @@ async function scanVisualCard() {
       if (result.sure && result.best >= VISUAL_GUESS_SCORE) {
         // the code has priority: the default print is only used when it stays unreadable
         if (now - visual.since >= VISUAL_WAIT_MS && visual.tries >= 2) commitVisualGuess(result.card, scanner, scanSession);
-        else { const [en, fr] = DATA.cards[result.card]; setStatus(`${esc(fr || en)} — lecture du code…`); }
+        else {
+          const [en, fr] = DATA.cards[result.card];
+          // code still unread after 1.2 s on a card under half the picture's height (recorded sessions: cards
+          // held at 40–50 %): bigger in the picture, the code gets more pixels
+          const far = result.rect && result.rect.h < 0.5 * Math.max(cam.videoWidth, cam.videoHeight) && now - visual.since > 1200;
+          setStatus(far ? `${esc(fr || en)} — approche la carte pour lire le code` : `${esc(fr || en)} — lecture du code…`);
+        }
       } else if (result.best >= VISUAL_ASK_SCORE && visual.tries >= 3 && now - visual.since >= VISUAL_PICK_MS && !visual.asked && $("pick").hidden) {
         visual.asked = true; askVisualCard(result.candidates);
         setStatus("Carte incertaine : choisis-la");
@@ -1073,10 +1079,12 @@ async function scanVisualCard() {
     const shot = camMode === "photo" ? capturePhoto(rect, source) : null;
     const ed = await readEdition(rect, rect.y + rect.h * 0.75, source);
     if (stale()) return true;
-    // the code arrived after this card was added with a guessed print: the read print replaces the guess
+    // the code arrived after this card was added with a guessed print: the read print replaces the guess;
+    // added with a read code and still in front of the camera: another reading of it is not a new card
     if (visual.done === result.card && lastAdded) {
       const g = items.find((x) => x.id === lastAdded.id);
       if (g?.edGuess) { if (lastAdded.merged && g.qty > 1) g.qty -= 1; else items = items.filter((x) => x !== g); lastAdded = null; }
+      else { setStatus("Déjà ajoutée — présente la suivante"); return true; }
     }
     // same path as an ordinary read: duplicates merge in commit(), rarity is chosen from the candidates, photo is stored
     const it = makeItem({ ...match, cards: [result.card] }, { firstEd: ed.ed === true });

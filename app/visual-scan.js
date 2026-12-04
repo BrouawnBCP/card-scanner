@@ -195,7 +195,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   }
   /** The set code, deduced from imperfect reads, among the prints of the candidate cards only (a few dozen
       codes). Rule A: the whole code is read within one mistake, with a clear winner. Rule B: a cut read
-      ("SDWD-E…") that only one print fits — set, dash and the language letters read almost exactly.
+      ("SDWD-EN…") that only one print fits — set, dash and both language letters read almost exactly.
       Measured on 86 recorded frames: 31 codes instead of 27 for exact reads, none wrong. */
   function nearCode(lines, cands) {
     const texts = lines.map((t) => t.toUpperCase().replace(/[—–_~=]/g, "-").replace(/[^A-Z0-9-]/g, ""))
@@ -208,7 +208,9 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
         const b = prefixCosts(code, t), f = b[code.length];
         if (!full.has(code) || f < full.get(code)) full.set(code, f);
         let len = 0;
-        for (let i = set.length + 2; i <= code.length; i++) if (b[i] <= 0.5) len = i;
+        // set, dash and BOTH language letters: one letter alone gave SDWD-IT017 then SDWD-FR017 for an
+        // English card on recorded sessions (even when allowed only for the scanning language)
+        for (let i = set.length + 3; i <= code.length; i++) if (b[i] <= 0.5) len = i;
         if (len) cut.push({ code, len });
       }
     }
