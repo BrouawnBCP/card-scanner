@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Test de vitesse</title>
+<style>
+  :root{--bg:#0b0e15;--surface:#141925;--line:#262d3e;--ink:#e8ecf4;--muted:#8a93a8;--accent:#6c7bff;--ok:#5fd38d;--bad:#ff7a7a}
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,sans-serif;padding:16px;padding-bottom:40px}
+  h1{font-size:20px;margin:0 0 4px}
+  p{margin:6px 0;color:var(--muted)}
+  button{font:inherit;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:10px;padding:12px;margin:6px 0;width:100%;font-weight:600}
+  button:disabled{opacity:.5}
+  button.alt{background:var(--surface);border-color:var(--line);color:var(--ink)}
+  .card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}
+  pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,monospace;margin:0}
+  .wrap{position:relative;margin:10px 0;border-radius:12px;overflow:hidden;background:#000}
+  canvas{display:block;width:100%;height:auto}
+  video{display:none}
+</style>
+</head>
+<body>
+<h1>Test de vitesse</h1>
+<p>Mesure sur ce téléphone le temps du futur scanner par l'image : détection des coins de la carte, calcul de l'empreinte, recherche parmi 14 733 cartes.</p>
+<button id="run">Lancer le test (~30 s)</button>
+<div class="card"><pre id="out">Prêt.</pre></div>
+<button class="alt" id="cam" disabled>Essayer la détection sur la caméra</button>
+<div class="wrap" id="wrap" hidden><canvas id="view"></canvas></div>
+<video id="v" playsinline muted autoplay></video>
+<button class="alt" id="copy" hidden>Copier le rapport</button>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const lines = [];
+const log = s => { lines.push(s); $("out").textContent = lines.join("\n"); };
+const ms = t => `${t.toFixed(0)} ms`;
+const median = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+let pose, embed;
+
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+
+async function timed(fn, n) {
+  const t = [];
+  for (let i = 0; i < n; i++) { const t0 = performance.now(); await fn(); t.push(performance.now() - t0); }
+  return t;
+}
+const rand = n => { const a = new Float32Array(n); for (let i = 0; i < n; i++) a[i] = Math.random(); return a; };
+
+$("run").onclick = async () => {
+  $("run").disabled = true; lines.length = 0;
+  try {
+    log(`Navigateur : ${navigator.userAgent}`);
+    log(`ONNX Runtime ${ort.env.versions?.web || "1.31.1"} · fils : ${ort.env.wasm.numThreads}`);
+    let t0 = performance.now();
+    pose = await ort.InferenceSession.create("models/card-pose.onnx", { executionProviders: ["wasm"] });
+    log(`Chargement détecteur de coins (7 Mo) : ${ms(performance.now() - t0)}`);
+    t0 = performance.now();
+    embed = await ort.InferenceSession.create("models/card-embed-ygo.onnx", { executionProviders: ["wasm"] });
+    log(`Chargement modèle d'empreintes (9 Mo) : ${ms(performance.now() - t0)}`);
+
+    const poseIn = new ort.Tensor("float32", rand(3 * 640 * 640), [1, 3, 640, 640]);
+    const p = await timed(() => pose.run({ image: poseIn }), 8);
+    log(`Détection des coins : médiane ${ms(median(p.slice(2)))} (1er passage ${ms(p[0])})`);
+
+    const embIn = new ort.Tensor("float32", rand(3 * 224 * 224), [1, 3, 224, 224]);
+    const e = await timed(() => embed.run({ image: embIn }), 15);
+    log(`Empreinte : médiane ${ms(median(e.slice(2)))} (1er passage ${ms(e[0])})`);
+
+    const N = 14733, D = 256, index = rand(N * D), v = rand(D), scores = new Float32Array(N);
+    const s = await timed(async () => {
+      for (let k = 0; k < N; k++) { let acc = 0; const o = k * D; for (let j = 0; j < D; j++) acc += v[j] * index[o + j]; scores[k] = acc; }
+    }, 10);
+    log(`Recherche parmi ${N} cartes : médiane ${ms(median(s))}`);
+    const total = median(p.slice(2)) + median(e.slice(2)) + median(s);
+    log(`\nTotal par carte : ${ms(total)}`);
+    log(total < 250 ? "→ assez rapide pour un scan fluide." : "→ trop lent tel quel : il faudra alléger la détection des coins.");
+    $("cam").disabled = false; $("copy").hidden = false;
+  } catch (err) {
+    log("ERREUR : " + (err.message || err));
+  }
+  $("run").disabled = false;
+};
+
+// Essai sur la caméra : détecte les coins sur l'image en direct et les dessine.
+$("cam").onclick = async () => {
+  const video = $("v"), view = $("view"), ctx = view.getContext("2d");
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  video.srcObject = stream; await video.play();
+  $("wrap").hidden = false; $("cam").disabled = true;
+  const sm = document.createElement("canvas"); sm.width = sm.height = 640;
+  const sc = sm.getContext("2d", { willReadFrequently: true });
+  const times = [];
+  const step = async () => {
+    const W = video.videoWidth, H = video.videoHeight;
+    if (W && H) {
+      sc.drawImage(video, 0, 0, 640, 640);                 // image étirée en 640×640, comme à l'entraînement
+      const d = sc.getImageData(0, 0, 640, 640).data, n = 640 * 640, f = new Float32Array(3 * n);
+      for (let i = 0; i < n; i++) { f[i] = d[i * 4] / 255; f[n + i] = d[i * 4 + 1] / 255; f[2 * n + i] = d[i * 4 + 2] / 255; }
+      const t0 = performance.now();
+      const out = await pose.run({ image: new ort.Tensor("float32", f, [1, 3, 640, 640]) });
+      times.push(performance.now() - t0); if (times.length > 20) times.shift();
+      const sco = out.scores.data, kp = out.keypoints.data;
+      let best = 0; for (let q = 1; q < sco.length; q++) if (sco[q] > sco[best]) best = q;
+      view.width = W; view.height = H; ctx.drawImage(video, 0, 0);
+      const pts = []; for (let c = 0; c < 4; c++) {
+        let x = kp[best * 8 + c * 2], y = kp[best * 8 + c * 2 + 1];
+        if (x <= 1.5 && y <= 1.5) { x *= W; y *= H; } else { x *= W / 640; y *= H / 640; }
+        pts.push([x, y]);
+      }
+      ctx.lineWidth = Math.max(4, W / 200); ctx.strokeStyle = "#5fd38d"; ctx.beginPath();
+      pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); ctx.stroke();
+      ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 0, W, W / 12);
+      ctx.fillStyle = "#fff"; ctx.font = `${W / 22}px system-ui`;
+      ctx.fillText(`coins : ${median(times).toFixed(0)} ms · score ${sco[best].toFixed(2)}`, W / 40, W / 16);
+    }
+    requestAnimationFrame(step);
+  };
+  step();
+};
+
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(lines.join("\n")); $("copy").textContent = "Rapport copié ✓"; }
+  catch { $("copy").textContent = "Copie impossible : fais une capture d'écran"; }
+};
+</script>
+</body>
+</html>
