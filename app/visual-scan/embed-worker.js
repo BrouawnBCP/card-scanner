@@ -1,0 +1,144 @@
+/* Yu-Gi-Oh visual engine (Web Worker): finds the card's 4 corners, straightens its artwork,
+   computes a 256-number fingerprint and returns the closest cards of the index.
+   Models: card-pose.onnx (corner detector, MIT, dhvazquez/mtg_card_pose_estimation) and
+   card-embed-ygo.onnx (artwork fingerprints, trained for this app). */
+importScripts("../vendor/ort-1.31/ort.wasm.min.js");
+ort.env.wasm.wasmPaths = new URL("../vendor/ort-1.31/", self.location.href).href;
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+
+const ART = [0.12, 0.185, 0.76, 0.52];            // artwork box inside a Yu-Gi-Oh card (fractions)
+const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
+const POSE = 640, EMB = 224, TOP = 10;
+let pose, embed, index, ids, dim, quad = null, lastTop = 0, sinceDetect = 0;
+
+function half(u) {                                // float16 -> float32
+  const e = (u >> 10) & 31, m = u & 1023, s = u & 32768 ? -1 : 1;
+  if (e === 0) return s * m * 2 ** -24;
+  if (e === 31) return m ? NaN : s * Infinity;
+  return s * (1 + m / 1024) * 2 ** (e - 15);
+}
+
+// Bump when a model or the index is rebuilt (the service worker keeps them by URL).
+const V = "?v=1";
+async function init(base) {
+  const [p, e, meta, bin] = await Promise.all([
+    ort.InferenceSession.create(base + "models/card-pose.onnx" + V, { executionProviders: ["wasm"] }),
+    ort.InferenceSession.create(base + "models/card-embed-ygo.onnx" + V, { executionProviders: ["wasm"] }),
+    fetch(base + "models/index-ygo.json" + V).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); }),
+    fetch(base + "models/index-ygo.bin" + V).then((r) => { if (!r.ok) throw new Error("index-ygo.bin"); return r.arrayBuffer(); }),
+  ]);
+  pose = p; embed = e; ids = meta.ids; dim = meta.dim;
+  const raw = new Uint16Array(bin), table = new Float32Array(65536);
+  for (let i = 0; i < 65536; i++) table[i] = half(i);
+  index = new Float32Array(raw.length);
+  for (let i = 0; i < raw.length; i++) index[i] = table[raw[i]];
+}
+
+/** Bilinear sample of an RGBA image at (x, y). */
+function sample(px, W, H, x, y, out, o) {
+  x = Math.min(W - 1.001, Math.max(0, x)); y = Math.min(H - 1.001, Math.max(0, y));
+  const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = (y0 * W + x0) * 4, j = i + W * 4;
+  for (let c = 0; c < 3; c++) {
+    const a = px[i + c] + (px[i + 4 + c] - px[i + c]) * fx, b = px[j + c] + (px[j + 4 + c] - px[j + c]) * fx;
+    out[o + c] = a + (b - a) * fy;
+  }
+}
+
+/** Homography from the unit square (u, v) to the quad TL, TR, BR, BL (Heckbert). */
+function squareToQuad(q) {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q;
+  const dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+  let g = 0, h = 0;
+  if (sx || sy) { const d = dx1 * dy2 - dx2 * dy1; g = (sx * dy2 - dx2 * sy) / d; h = (dx1 * sy - sx * dy1) / d; }
+  return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h];
+}
+function mapUV(H, u, v) {
+  const w = H[6] * u + H[7] * v + 1;
+  return [(H[0] * u + H[1] * v + H[2]) / w, (H[3] * u + H[4] * v + H[5]) / w];
+}
+
+/** Corners in pixel order TL, TR, BR, BL, short side on top (portrait card). */
+function order(pts) {
+  const cx = pts.reduce((s, p) => s + p[0], 0) / 4, cy = pts.reduce((s, p) => s + p[1], 0) / 4;
+  let p = [...pts].sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+  let k = 0; for (let i = 1; i < 4; i++) if (p[i][0] + p[i][1] < p[k][0] + p[k][1]) k = i;
+  p = [...p.slice(k), ...p.slice(0, k)];
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  if (d(p[0], p[1]) > d(p[0], p[3])) p = [...p.slice(1), p[0]];
+  return p;
+}
+
+async function detect(px, W, H) {
+  const n = POSE * POSE, f = new Float32Array(3 * n), tmp = new Float32Array(3);
+  for (let y = 0; y < POSE; y++) for (let x = 0; x < POSE; x++) {   // stretched to 640 x 640, values 0..1
+    sample(px, W, H, (x + 0.5) * W / POSE - 0.5, (y + 0.5) * H / POSE - 0.5, tmp, 0);
+    const i = y * POSE + x; f[i] = tmp[0] / 255; f[n + i] = tmp[1] / 255; f[2 * n + i] = tmp[2] / 255;
+  }
+  const out = await pose.run({ image: new ort.Tensor("float32", f, [1, 3, POSE, POSE]) });
+  const sc = out.scores.data, kp = out.keypoints.data;
+  let best = 0; for (let q = 1; q < sc.length; q++) if (sc[q] > sc[best]) best = q;
+  const pts = [];
+  for (let c = 0; c < 4; c++) {
+    let x = kp[best * 8 + c * 2], y = kp[best * 8 + c * 2 + 1];
+    if (x <= 1.5 && y <= 1.5) { x *= W; y *= H; } else { x *= W / POSE; y *= H / POSE; }
+    pts.push([x, y]);
+  }
+  return order(pts);
+}
+
+async function fingerprint(px, W, H, q) {
+  const Hm = squareToQuad(q), n = EMB * EMB, f = new Float32Array(3 * n), tmp = new Float32Array(3);
+  for (let y = 0; y < EMB; y++) for (let x = 0; x < EMB; x++) {
+    const [sx, sy] = mapUV(Hm, ART[0] + ART[2] * (x + 0.5) / EMB, ART[1] + ART[3] * (y + 0.5) / EMB);
+    sample(px, W, H, sx, sy, tmp, 0);
+    const i = y * EMB + x;
+    for (let c = 0; c < 3; c++) f[c * n + i] = (tmp[c] / 255 - MEAN[c]) / STD[c];
+  }
+  const out = await embed.run({ image: new ort.Tensor("float32", f, [1, 3, EMB, EMB]) });
+  const v = Object.values(out)[0].data;
+  let s = 0; for (let j = 0; j < dim; j++) s += v[j] * v[j];
+  s = Math.sqrt(s) || 1;
+  const vn = new Float32Array(dim); for (let j = 0; j < dim; j++) vn[j] = v[j] / s;
+  return vn;
+}
+
+function search(v) {
+  const N = ids.length, top = [];
+  for (let k = 0; k < N; k++) {
+    let s = 0; const o = k * dim;
+    for (let j = 0; j < dim; j++) s += v[j] * index[o + j];
+    if (top.length < TOP || s > top[top.length - 1].score) {
+      top.push({ id: ids[k], score: s }); top.sort((a, b) => b.score - a.score); if (top.length > TOP) top.pop();
+    }
+  }
+  return top;
+}
+
+self.onmessage = async ({ data }) => {
+  try {
+    if (data.type === "init") {
+      await init(data.base);
+      self.postMessage({ type: "ready" });
+      return;
+    }
+    const { pixels, width: W, height: H } = data;
+    const t0 = performance.now();
+    // Corners are searched again when the card was lost, the match is weak, or every 6 frames.
+    let posed = false;
+    if (!quad || lastTop < 0.45 || ++sinceDetect >= 6) {
+      quad = await detect(pixels, W, H); posed = true; sinceDetect = 0;
+    }
+    const t1 = performance.now();
+    let top = search(await fingerprint(pixels, W, H, quad));
+    if (!posed && top[0].score < 0.45) {              // the card moved: find it again on this frame
+      quad = await detect(pixels, W, H); posed = true; sinceDetect = 0;
+      top = search(await fingerprint(pixels, W, H, quad));
+    }
+    lastTop = top[0].score;
+    const t2 = performance.now();
+    self.postMessage({ type: "result", quad: quad.map(([x, y]) => [x / W, y / H]), top, posed,
+      poseMs: Math.round(t1 - t0), embedMs: Math.round(t2 - t1) });
+  } catch (error) {
+    self.postMessage({ type: "error", message: String(error && error.message || error) });
+  }
+};

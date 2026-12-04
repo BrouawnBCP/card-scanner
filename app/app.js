@@ -807,6 +807,12 @@ async function readCodeStrip(r) {
     return Object.assign(res, { canvas: strip, ox: x0, oy: y0, k });
   } catch (e) { console.warn(e); return null; }
 }
+/** Set code in an area cut out by the artwork scanner (straightened, already enlarged). */
+async function readCodeArea(area) {
+  grayStretch(area); // dark code on a dark holo frame (Quarter Century, Starlight)
+  const prefer = (b) => (b.x < area.width * 0.02 || b.x + b.w > area.width * 0.98 ? 2 : 0) + b.w / area.width;
+  return readCodes(area, { prefer, maxLines: 3 });
+}
 let rescueTick = 0;
 /* ----- Pendulum cards: set code at the bottom left, under the text box ----- */
 let pendTick = 0;
@@ -884,8 +890,8 @@ function showHint(kind) {
   box.innerHTML = `<span class="hint-ico">${ico(kind === "dark" ? "flash" : kind === "far" || kind === "close" ? "scan" : "card")}</span><div><strong>${esc(title)}</strong><span>${esc(text)}</span></div>`;
   box.hidden = false;
 }
-/* ----- Yu-Gi-Oh visual fallback (visual-scan.js): runs only after 2 ordinary reads without a candidate.
-   On by default for Yu-Gi-Oh; "?scan=reference" turns it off (remembered), "?scan=visuel" turns it back on. ----- */
+/* ----- Yu-Gi-Oh scanner by artwork (visual-scan.js): recognises the card from its artwork, then reads
+   the set code among that card's prints. On by default for Yu-Gi-Oh; "?scan=reference" turns it off (remembered), "?scan=visuel" turns it back on. ----- */
 {
   const choice = new URLSearchParams(location.search).get("scan");
   if (choice === "reference" || choice === "visuel") { settings.visualScan = choice === "visuel"; store.set("cs-settings", settings); }
@@ -901,13 +907,14 @@ function releaseVisualScanner() {
 }
 
 function warmVisualScanner() {
-  if (!visualOn() || document.hidden || visualWarmup) return;
+  if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=11").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=12").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
-    visualScanner = createVisualScanner(getEngine, (type, details) => {
-      if (type === "visual-error" && generation === visualGeneration) console.warn("Secours visuel indisponible", details);
-    });
+    visualScanner = createVisualScanner(readCodeArea, (type, details) => {
+      if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
+      if (window.__visualLog) window.__visualLog.push({ type, ...details });
+    }, { prints: DATA.prints, cards: DATA.cards });
   }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
@@ -964,7 +971,8 @@ async function scanVisualCard() {
 
 async function scanFrame() {
   if (!cam.videoWidth) { await sleep(100); return; }
-  if (visualOn() && !replaying && (failStreak >= 2 || visualEngaged)) {
+  // Yu-Gi-Oh: the artwork scanner goes first; the ordinary OCR only runs when it sees no known card.
+  if (visualOn() && !replaying) {
     visualEngaged = true;
     if (await scanVisualCard()) return;
   }
@@ -3564,6 +3572,6 @@ bindSettings(); renderList(); renderSessionBar(); renderLast(); renderAccount();
 if (!sb) route();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 window.__cs = { // debug helpers
-  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
+  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, getEngine, readCodeArea, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
   async testStream(s) { stream = s; video.srcObject = s; await video.play(); await getEngine(); scanning = wantScan = true; reads = []; changed = true; loop(); },
 };
