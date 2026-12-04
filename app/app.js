@@ -640,10 +640,11 @@ async function startCamera() {
 async function openCamera() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; resetVideo();
-  // 4K for every game: the set code is tiny. The artwork scanner never copies a whole 4K frame (only a
-  // 960 px copy and the pixels around the code).
+  // Yu-Gi-Oh (artwork scanner): 1080p reads as many codes as 4K (replay of 3 recorded phone sessions: 40 reads,
+  // the same 20 codes) with 4 times fewer pixels to copy (less heat). Other games read everything by OCR: 4K.
   // 30 frames/s for a smooth preview (15 looked jerky); the reading itself slows down when nothing is in view.
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 30, max: 30 }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+  const hd = visualOn() ? { width: { ideal: 1920 }, height: { ideal: 1080 } } : { width: { ideal: 3840 }, height: { ideal: 2160 } };
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 30, max: 30 }, ...hd } });
   torchOn = false;
   stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (scanning) { stopCamera(true); setStatus("La caméra a été coupée. Touche ici pour la relancer."); } });
   video.srcObject = stream;

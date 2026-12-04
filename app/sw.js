@@ -1,6 +1,6 @@
 // Offline support: app files are served network-first (updates show up when online),
 // the OCR engine is cache-first (large and versioned), the card data network-first.
-const CACHE = "card-scanner-v82";
+const CACHE = "card-scanner-v83";
 const SHELL = ["./", "index.html", "style.css", "theme-galaxy.css", "app.js", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png", "icons/logo.png", "icons/brands/cardmarket.png", "icons/brands/vinted.png", "icons/games/yugioh.png", "icons/games/riftbound.svg", "icons/games/onepiece.png", "data/cards.json"];
 // ort-wasm.wasm (no SIMD) is only fetched by old phones, so it is cached on first use instead.
 const VENDOR = ["vendor/ort/ort.min.js", "vendor/ort/ort-wasm-simd.wasm", "vendor/paddle/det.onnx", "vendor/paddle/rec.onnx", "vendor/paddle/keys.txt", "vendor/supabase/supabase.js"];
@@ -28,6 +28,17 @@ self.addEventListener("fetch", (e) => {
   // index's cards and its hash) goes the normal network-first way below
   if ((url.pathname.includes("/models/") && !url.pathname.endsWith(".json")) || url.pathname.includes("/vendor/ort-1.31/")) { e.respondWith(cacheFirst(e.request, MODEL_CACHE)); return; }
   if (url.pathname.includes("/vendor/")) { e.respondWith(cacheFirst(e.request, CACHE)); return; }
+  // speed-test.html only: cross-origin isolation (COOP/COEP headers, which GitHub Pages cannot send), so
+  // that ONNX Runtime may use several threads there. The app itself is not isolated: isolation blocks
+  // pictures from other sites that do not allow it (Pokémon, One Piece, Riftbound thumbnails).
+  if (url.pathname.endsWith("/speed-test.html")) {
+    e.respondWith(fetch(e.request.url, { cache: "no-cache" }).then((res) => {
+      const h = new Headers(res.headers);
+      h.set("Cross-Origin-Opener-Policy", "same-origin"); h.set("Cross-Origin-Embedder-Policy", "require-corp");
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+    }));
+    return;
+  }
   // no-cache: always ask GitHub Pages whether the file changed (its HTTP cache lasts 10 min).
   e.respondWith(fetch(e.request.url, { cache: "no-cache", credentials: "same-origin" }).then((res) => {
     if (res.ok) { const cp = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, cp)); }

@@ -24,13 +24,25 @@
 <body>
 <h1>Test de vitesse</h1>
 <p>Mesure sur ce téléphone le temps du futur scanner par l'image : détection des coins de la carte, calcul de l'empreinte, recherche parmi 14 733 cartes.</p>
+<p>Mode : <b id="modeName"></b></p>
+<div class="row" style="display:flex;gap:8px">
+  <button class="alt" onclick="location.search='?mode=1'">1 cœur</button>
+  <button class="alt" onclick="location.search='?mode=multi'">4 cœurs</button>
+  <button class="alt" onclick="location.search='?mode=gpu'">WebGPU</button>
+</div>
 <button id="run">Lancer le test (~30 s)</button>
 <div class="card"><pre id="out">Prêt.</pre></div>
 <button class="alt" id="cam" disabled>Essayer la détection sur la caméra</button>
 <div class="wrap" id="wrap" hidden><canvas id="view"></canvas></div>
 <video id="v" playsinline muted autoplay></video>
 <button class="alt" id="copy" hidden>Copier le rapport</button>
-<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
+<script>
+// ?mode=1 (1 thread, as in the app today) · ?mode=multi (4 threads: needs the cross-origin isolation the
+// service worker adds to this page) · ?mode=gpu (WebGPU build of ONNX Runtime, models on the graphics chip)
+const MODE = new URLSearchParams(location.search).get("mode") || "1";
+const CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+document.write(`<script src="${CDN}${MODE === "gpu" ? "ort.webgpu.min.js" : "ort.min.js"}" crossorigin="anonymous"><\/script>`);
+</script>
 <script>
 const $ = id => document.getElementById(id);
 const lines = [];
@@ -39,8 +51,12 @@ const ms = t => `${t.toFixed(0)} ms`;
 const median = a => [...a].sort((x, y) => x - y)[a.length >> 1];
 let pose, embed;
 
-ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+ort.env.wasm.wasmPaths = CDN;
+ort.env.wasm.numThreads = MODE === "multi" && self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+// WebGPU alone (no silent fallback): an error says plainly that it does not work on this phone
+const EP = MODE === "gpu" ? ["webgpu"] : ["wasm"];
+$("modeName").textContent = MODE === "gpu" ? `WebGPU (${navigator.gpu ? "disponible" : "absent de ce navigateur"})`
+  : MODE === "multi" ? (self.crossOriginIsolated ? `${ort.env.wasm.numThreads} cœurs` : "4 cœurs impossible ici : recharge la page une fois") : "1 cœur (comme l'app)";
 
 async function timed(fn, n) {
   const t = [];
@@ -53,12 +69,12 @@ $("run").onclick = async () => {
   $("run").disabled = true; lines.length = 0;
   try {
     log(`Navigateur : ${navigator.userAgent}`);
-    log(`ONNX Runtime ${ort.env.versions?.web || "1.31.1"} · fils : ${ort.env.wasm.numThreads}`);
+    log(`Mode : ${$("modeName").textContent} · isolé : ${self.crossOriginIsolated} · fils : ${ort.env.wasm.numThreads} · WebGPU : ${!!navigator.gpu}`);
     let t0 = performance.now();
-    pose = await ort.InferenceSession.create("models/card-pose.onnx", { executionProviders: ["wasm"] });
+    pose = await ort.InferenceSession.create("models/card-pose.onnx", { executionProviders: EP });
     log(`Chargement détecteur de coins (7 Mo) : ${ms(performance.now() - t0)}`);
     t0 = performance.now();
-    embed = await ort.InferenceSession.create("models/card-embed-ygo.onnx", { executionProviders: ["wasm"] });
+    embed = await ort.InferenceSession.create("models/card-embed-ygo.onnx", { executionProviders: EP });
     log(`Chargement modèle d'empreintes (9 Mo) : ${ms(performance.now() - t0)}`);
 
     const poseIn = new ort.Tensor("float32", rand(3 * 640 * 640), [1, 3, 640, 640]);
@@ -76,7 +92,6 @@ $("run").onclick = async () => {
     log(`Recherche parmi ${N} cartes : médiane ${ms(median(s))}`);
     const total = median(p.slice(2)) + median(e.slice(2)) + median(s);
     log(`\nTotal par carte : ${ms(total)}`);
-    log(total < 250 ? "→ assez rapide pour un scan fluide." : "→ trop lent tel quel : il faudra alléger la détection des coins.");
     $("cam").disabled = false; $("copy").hidden = false;
   } catch (err) {
     log("ERREUR : " + (err.message || err));
