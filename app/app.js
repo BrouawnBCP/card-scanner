@@ -635,7 +635,8 @@ async function openCamera() {
   stream = null; resetVideo();
   // 4K for every game: the set code is tiny. The artwork scanner never copies a whole 4K frame (only a
   // 960 px copy and the pixels around the code).
-  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 15, max: 30 }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+  // 30 frames/s for a smooth preview (15 looked jerky); the reading itself slows down when nothing is in view.
+  stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 30, max: 30 }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
   torchOn = false;
   stream.getVideoTracks()[0]?.addEventListener("ended", () => { if (scanning) { stopCamera(true); setStatus("La caméra a été coupée. Touche ici pour la relancer."); } });
   video.srcObject = stream;
@@ -812,7 +813,9 @@ async function readCodeStrip(r) {
 async function readCodeArea(area) {
   grayStretch(area); // dark code on a dark holo frame (Quarter Century, Starlight)
   const prefer = (b) => (b.x < area.width * 0.02 || b.x + b.w > area.width * 0.98 ? 2 : 0) + b.w / area.width;
-  return readCodes(area, { prefer, maxLines: 3 });
+  // text finder on 640 px: twice as fast as on the full 960 px area, and reads as many codes (measured on
+  // 41 recorded frames: 12 codes vs 11; 480 px loses most of them)
+  return readCodes(area, { prefer, maxLines: 3, detMax: 640 });
 }
 let rescueTick = 0;
 /* ----- Pendulum cards: set code at the bottom left, under the text box ----- */
@@ -910,7 +913,7 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=15").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=16").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -922,7 +925,9 @@ function warmVisualScanner() {
 /* Card recognised by its artwork but its code unread: the print is chosen by the "Édition si le code est
    illisible" setting (newest = highest Cardmarket product id, cheapest = lowest shown price), in the
    scanning language. The item is marked "edition guessed" so it can be checked in the list. */
-const VISUAL_WAIT_MS = 1500;  // time given to the code before the default print is used
+// The code has priority: the default print is used only after VISUAL_WAIT_MS without a readable code; if the
+// code is read later while the card is still in view, it replaces the guessed print.
+const VISUAL_WAIT_MS = 1500;
 const VISUAL_PICK_MS = 2000;  // artwork unsure for this long: ask which card it is
 // without a code, the artwork alone must be clearly recognised (an empty table can look like a plain artwork)
 const VISUAL_GUESS_SCORE = 0.5, VISUAL_ASK_SCORE = 0.45;
@@ -980,6 +985,12 @@ async function scanVisualCard() {
     if (!scanner) return false;
     const result = await scanner.read(cam);
     if (stale()) return true;
+    // Réglages → Diagnostic: time of each step on this phone (corners, fingerprint, code reading)
+    if (settings.debug && result.times) {
+      const t = result.times, [en, fr] = result.card != null ? DATA.cards[result.card] : [];
+      $("debug").hidden = false;
+      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
+    }
     if (!result.handled) {
       if (result.released) { visual.done = null; visual.card = null; }
       return false;
@@ -991,8 +1002,9 @@ async function scanVisualCard() {
       // the card just added is still in front of the camera
       if (visual.done === result.card) { setStatus("Déjà ajoutée — présente la suivante"); return true; }
       if (result.sure && result.best >= VISUAL_GUESS_SCORE) {
+        // the code has priority: the default print is only used when it stays unreadable
         if (now - visual.since >= VISUAL_WAIT_MS && visual.tries >= 2) commitVisualGuess(result.card, scanner, scanSession);
-        else setStatus("Lecture de l'édition…");
+        else { const [en, fr] = DATA.cards[result.card]; setStatus(`${esc(fr || en)} — lecture du code…`); }
       } else if (result.best >= VISUAL_ASK_SCORE && now - visual.since >= VISUAL_PICK_MS && !visual.asked && $("pick").hidden) {
         visual.asked = true; askVisualCard(result.candidates);
         setStatus("Carte incertaine : choisis-la");

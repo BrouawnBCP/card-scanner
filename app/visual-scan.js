@@ -126,7 +126,9 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       if (w <= 0 || h <= 0) return { handled: false };
       const area = codeArea(points, video);
       if (!area) return { handled: false };
+      const t2 = performance.now();
       const res = await readArea(area);
+      const ocrMs = Math.round(performance.now() - t2);
       // only real prints of a candidate card count
       const codes = [...new Set(res.matches.filter((m) => m.region && prints[m.key]?.some((row) => candidates.includes(row[0]))).map((m) => m.code))];
       if (debug) debug.last = { area, texts: res.lines.map((l) => l.text), quad: points };
@@ -139,7 +141,8 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const card = confirmed ? candidates.find((c) => matchCard(confirmed, c)) ?? candidates[0] : candidates[0];
       record("visual-read", { codes, confirmed, candidates: candidates.length });
       return { handled: true, confirmed, code: confirmed !== lastCode ? confirmed : null,
-        card, candidates, sure, best, source: video, rect: { x, y, w, h } };
+        card, candidates, sure, best, source: video, rect: { x, y, w, h },
+        times: { pose: result.poseMs, embed: result.embedMs, ocr: ocrMs, total: Math.round(performance.now() - atMs) } };
     },
   };
 
