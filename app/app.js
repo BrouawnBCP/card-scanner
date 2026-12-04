@@ -791,7 +791,7 @@ function turnedStrip(x, y, w, h, dir, max = 1280) {
   return c;
 }
 /* ----- Yu-Gi-Oh: the code line itself (right, just under the artwork), at full camera resolution ----- */
-async function readCodeStrip(r) {
+async function readCodeStrip(r, { detMax = 0 } = {}) {
   try {
     // tall strip: held a bit far, the card is smaller than the frame and its code sits higher (≈ 58–66 %)
     const x0 = Math.max(0, r.x + r.w * 0.4), y0 = Math.max(0, r.y + r.h * 0.54);
@@ -805,10 +805,13 @@ async function readCodeStrip(r) {
     grayStretch(strip); // dark code on a dark holo frame (Quarter Century, Starlight)
     // the code is a short line that does not touch the strip's edges (effect text cut by the strip does)
     const prefer = (b) => (b.x < strip.width * 0.02 || b.x + b.w > strip.width * 0.98 ? 2 : 0) + (b.x + b.w > strip.width * 0.55 ? 0 : 0.5) + b.w / strip.width;
-    const res = await readCodes(strip, { prefer, maxLines: 3 });
+    const res = await readCodes(strip, { prefer, maxLines: 3, detMax });
     return Object.assign(res, { canvas: strip, ox: x0, oy: y0, k });
   } catch (e) { console.warn(e); return null; }
 }
+/** The code strip read on the card found by the artwork scanner (window.__stripDet overrides the text-finder
+    size when comparing settings on recorded sessions). */
+const visualStrip = (r) => readCodeStrip(r, { detMax: window.__stripDet ?? 0 });
 /** Set code in an area cut out by the artwork scanner (straightened, already enlarged). */
 async function readCodeArea(area) {
   grayStretch(area); // dark code on a dark holo frame (Quarter Century, Starlight)
@@ -914,12 +917,12 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=18").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=20").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, { prints: DATA.prints, cards: DATA.cards, readStrip: readCodeStrip });
+    }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip });
   }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
@@ -928,7 +931,8 @@ function warmVisualScanner() {
    scanning language. The item is marked "edition guessed" so it can be checked in the list. */
 // The code has priority: the default print is used only after VISUAL_WAIT_MS without a readable code; if the
 // code is read later while the card is still in view, it replaces the guessed print.
-const VISUAL_WAIT_MS = 1500;
+// on recorded phone sessions the code arrived 1.2–2.6 s after the card was first recognised
+const VISUAL_WAIT_MS = 2500;
 const VISUAL_PICK_MS = 2000;  // artwork unsure for this long: ask which card it is
 // without a code, the artwork alone must be clearly recognised (an empty table can look like a plain artwork)
 // "Quelle carte ?" only when the artwork is close to sure: below that, on the phone, the right card was often
@@ -1519,7 +1523,7 @@ async function replayVisualSession(base, { log = true } = {}) {
   const { createVisualScanner } = await import(`./visual-scan.js?replay=${Date.now()}`);
   let ready = false, failed = null;
   const scanner = createVisualScanner(readCodeArea, (t, d) => { if (t === "visual-ready") ready = true; if (t === "visual-error") failed = d; },
-    { prints: DATA.prints, cards: DATA.cards, readStrip: readCodeStrip });
+    { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip });
   while (!ready && !failed) await sleep(100);
   if (failed) throw new Error("scanner: " + JSON.stringify(failed));
   const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
