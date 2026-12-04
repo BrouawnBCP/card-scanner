@@ -8,7 +8,7 @@ const SURE_GAP = 0.07;    // top 1 ahead of top 2 by this much: the artwork alon
 const NEAR = 0.07;        // otherwise, every candidate within this distance of the top 1 is kept (max 5)
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
-export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug } = {}) {
+export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip } = {}) {
   const worker = new Worker(new URL("./visual-scan/embed-worker.js?v=1", import.meta.url));
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
@@ -17,7 +17,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   const smallContext = small.getContext("2d", { willReadFrequently: true });
   const cardOfId = new Map();
   cards?.forEach((c, i) => { if (c[2]) cardOfId.set(c[2], i); });
-  let pending, stopped = false, identity, frame = 0, lastCode = null, absentSince = null;
+  let pending, stopped = false, identity, frame = 0, attempt = 0, lastCode = null, absentSince = null;
 
   function stop(reason) {
     if (stopped) return;
@@ -133,7 +133,12 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const area = codeArea(points, video);
       if (!area) return { handled: false };
       const t2 = performance.now();
-      const res = await readArea(area);
+      // two ways to read the code: the app's own code strip (full camera resolution) on the card found, and the
+      // straightened area under the artwork. On 44 recorded frames the strip read 15 codes, the area 7 (all
+      // also read by the strip), so the strip runs 2 frames out of 3.
+      const res = readStrip && ++attempt % 3 !== 0
+        ? (await readStrip({ x, y, w, h })) || { lines: [], matches: [] }
+        : await readArea(area);
       const ocrMs = Math.round(performance.now() - t2);
       // only real prints of a candidate card count
       const codes = [...new Set(res.matches.filter((m) => m.region && prints[m.key]?.some((row) => candidates.includes(row[0]))).map((m) => m.code))];

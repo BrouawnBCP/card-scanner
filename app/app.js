@@ -914,12 +914,12 @@ function releaseVisualScanner() {
 function warmVisualScanner() {
   if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=17").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=18").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, { prints: DATA.prints, cards: DATA.cards });
+    }, { prints: DATA.prints, cards: DATA.cards, readStrip: readCodeStrip });
   }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
@@ -931,7 +931,9 @@ function warmVisualScanner() {
 const VISUAL_WAIT_MS = 1500;
 const VISUAL_PICK_MS = 2000;  // artwork unsure for this long: ask which card it is
 // without a code, the artwork alone must be clearly recognised (an empty table can look like a plain artwork)
-const VISUAL_GUESS_SCORE = 0.5, VISUAL_ASK_SCORE = 0.45;
+// "Quelle carte ?" only when the artwork is close to sure: below that, on the phone, the right card was often
+// not even among the choices (Gordian Slicer offered as three "Contrat des Ténèbres" at 0.49)
+const VISUAL_GUESS_SCORE = 0.5, VISUAL_ASK_SCORE = 0.6;
 const visual = { card: null, since: 0, tries: 0, done: null, asked: false };
 function defaultPrint(card) {
   buildNameIndex();
@@ -974,6 +976,11 @@ function askVisualCard(cands) {
     <div class="pick-head"><p class="pick-title">Quelle carte ?</p><button type="button" class="pick-later" data-later="1">Aucune</button></div>
     <div class="pick-list">${cands.slice(0, 3).map((c) => { const [en, fr, id] = DATA.cards[c]; return `<button type="button" class="pick-opt" data-card="${c}">${id ? `<img class="pick-img" src="img/${id}.webp" alt="" loading="lazy" onerror="this.remove()">` : ""}<span class="pick-rar">${esc(fr || en)}</span></button>`; }).join("")}</div></div>`;
   box.hidden = false;
+  // never over the scan buttons: the strip stops above the bottom panel, whatever its height
+  const bottom = document.querySelector("#view-scan .scan-bottom")?.getBoundingClientRect().top;
+  const top = box.getBoundingClientRect().top;
+  box.style.maxHeight = bottom ? `${Math.max(120, bottom - top - 8)}px` : "";
+  box.firstElementChild.style.maxHeight = box.style.maxHeight;
 }
 /** Outline of the card found by the artwork scanner, drawn over the video (green once added or confirmed). */
 function drawCardOutline(quad, done) {
@@ -1003,7 +1010,12 @@ async function scanVisualCard() {
     warmVisualScanner();
     const scanner = visualScanner;
     if (!scanner) return false;
-    const result = await scanner.read(cam);
+    // recording: the frame is frozen so that the saved picture is exactly the one analysed
+    const frozen = rec.on ? recFreeze() : null, live = cam;
+    let result;
+    if (frozen) cam = frozen.c;
+    try { result = await scanner.read(cam); } finally { if (frozen && cam === frozen.c) cam = live; }
+    if (frozen) recSaveVisual(frozen, result);
     if (stale()) return true;
     // Réglages → Diagnostic: time of each step on this phone (corners, fingerprint, code reading)
     if (settings.debug && result.times) {
@@ -1391,7 +1403,7 @@ function showDebug(zone, res, r) {
 /* ----- diagnostic recording: the real camera frames (full resolution, around the card) and what was read
    on each, in one .zip to send for troubleshooting. Kept on the phone only until it is sent. ----- */
 const rec = { on: false, frames: [], snap: null, t0: 0, n: 0, file: null };
-const REC_MAX = 40; // the last 40 frames read (about 15 MB)
+const REC_MAX = 60; // the last 60 frames read (ordinary reading ≈ 0.4 MB each, artwork scanner ≈ 0.6 MB)
 function recSnap(r) {
   const mx = r.w * 0.08, my = r.h * 0.06, x = Math.max(0, r.x - mx), y = Math.max(0, r.y - my);
   const w = Math.min(cam.videoWidth - x, r.w + 2 * mx), h = Math.min(cam.videoHeight - y, r.h + 2 * my);
@@ -1410,6 +1422,44 @@ function recSave(res) {
     matches: res.matches.map((m) => ({ code: m.code, key: m.key, unsure: !!m.unsure, exact: !!m.exact })),
   };
   sn.c.toBlob((b) => { if (!b || !rec.on) return; rec.frames.push({ meta, blob: b }); if (rec.frames.length > REC_MAX) rec.frames.shift(); recButton(); }, "image/jpeg", 0.9);
+}
+/* Artwork scanner (Yu-Gi-Oh): while recording, each analysed frame is frozen first, so that what is saved is
+   exactly what the scanner saw. Saved: the whole frame at 1280 px (corners + fingerprint can be replayed) and
+   the card at full camera resolution (code reading can be replayed), with what was found and the times. */
+function recFreeze() {
+  const c = document.createElement("canvas"); c.width = cam.videoWidth; c.height = cam.videoHeight;
+  c.getContext("2d").drawImage(cam, 0, 0);
+  Object.defineProperties(c, { videoWidth: { value: c.width }, videoHeight: { value: c.height }, readyState: { value: 4 } });
+  return { c, t: performance.now() };
+}
+function recSaveVisual(fr, result) {
+  if (!rec.on || !fr) return;
+  const W = fr.c.width, H = fr.c.height, rnd = (v) => Math.round(v);
+  const k = 1280 / Math.max(W, H), small = document.createElement("canvas");
+  small.width = rnd(W * k); small.height = rnd(H * k);
+  small.getContext("2d").drawImage(fr.c, 0, 0, small.width, small.height);
+  // the card (plus a margin) at full resolution
+  let crop = null;
+  if (result.rect) {
+    const r = result.rect, mx = r.w * 0.1, my = r.h * 0.08;
+    const x = Math.max(0, rnd(r.x - mx)), y = Math.max(0, rnd(r.y - my));
+    const w = Math.min(W - x, rnd(r.w + 2 * mx)), h = Math.min(H - y, rnd(r.h + 2 * my));
+    if (w > 8 && h > 8) { crop = document.createElement("canvas"); crop.width = w; crop.height = h; crop.getContext("2d").drawImage(fr.c, x, y, w, h, 0, 0, w, h); crop.pos = [x, y]; }
+  }
+  const names = (ids) => (ids || []).map((c) => DATA.cards[c]?.[0]);
+  const meta = {
+    i: ++rec.n, kind: "visual", at: rnd(fr.t - rec.t0), ms: rnd(performance.now() - fr.t), game, video: [W, H],
+    handled: !!result.handled, card: names([result.card])[0] ?? null, candidates: names(result.candidates), best: result.best != null ? +result.best.toFixed(3) : null,
+    sure: !!result.sure, confirmed: result.confirmed || null, code: result.code || null, times: result.times || null,
+    quad: result.quad ? result.quad.map((p) => p.map(rnd)) : null, crop: crop ? [...crop.pos, crop.width, crop.height] : null, status: $("status").textContent,
+  };
+  const toBlob = (c, q) => new Promise((ok) => c.toBlob(ok, "image/jpeg", q));
+  Promise.all([toBlob(small, 0.8), crop ? toBlob(crop, 0.8) : null]).then(([frame, card]) => {
+    if (!rec.on || !frame) return;
+    rec.frames.push({ meta, blob: frame, card });
+    if (rec.frames.length > REC_MAX) rec.frames.shift();
+    recButton();
+  });
 }
 function recButton() {
   const b = $("debugRec");
@@ -1453,10 +1503,48 @@ $("debugRec").addEventListener("click", async () => {
   const d = new Date(), p2 = (v) => String(v).padStart(2, "0");
   const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
   const info = { app: APP_VERSION, device: navigator.userAgent, date: d.toISOString(), game, frames: frames.map((f) => f.meta) };
-  const zip = await makeZip([{ name: "session.json", data: JSON.stringify(info, null, 1) }, ...frames.map((f) => ({ name: `frames/${String(f.meta.i).padStart(3, "0")}.jpg`, data: f.blob }))]);
+  const num = (f) => String(f.meta.i).padStart(3, "0");
+  const zip = await makeZip([{ name: "session.json", data: JSON.stringify(info, null, 1) }, ...frames.flatMap((f) => f.meta.kind === "visual"
+    ? [{ name: `frames/${num(f)}-frame.jpg`, data: f.blob }, ...(f.card ? [{ name: `frames/${num(f)}-card.jpg`, data: f.card }] : [])]
+    : [{ name: `frames/${num(f)}.jpg`, data: f.blob }])]);
   rec.file = new File([zip], `diagnostic-${game}-${stamp}.zip`, { type: "application/zip" });
   recButton(); toast(`${frames.length} images enregistrées (${Math.max(1, Math.round(zip.size / 1e6))} Mo) : appuie sur « Envoyer le fichier ».`);
 });
+/* ----- replay (computer, from the console): a recorded artwork-scanner session, frame by frame, through the
+   current scanner. `base` = URL of the unzipped recording folder (session.json + frames/). Each frame is rebuilt
+   at camera size: the 1280 px frame enlarged, with the full-resolution card pasted back where it was. ----- */
+async function replayVisualSession(base, { log = true } = {}) {
+  const info = await (await fetch(base + "session.json")).json();
+  const frames = info.frames.filter((f) => f.kind === "visual");
+  const { createVisualScanner } = await import(`./visual-scan.js?replay=${Date.now()}`);
+  let ready = false, failed = null;
+  const scanner = createVisualScanner(readCodeArea, (t, d) => { if (t === "visual-ready") ready = true; if (t === "visual-error") failed = d; },
+    { prints: DATA.prints, cards: DATA.cards, readStrip: readCodeStrip });
+  while (!ready && !failed) await sleep(100);
+  if (failed) throw new Error("scanner: " + JSON.stringify(failed));
+  const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
+  const keep = cam, rows = [];
+  try {
+    for (const f of frames) {
+      const n = String(f.i).padStart(3, "0"), [W, H] = f.video;
+      const [frame, card] = await Promise.all([load(`${base}frames/${n}-frame.jpg`), f.crop ? load(`${base}frames/${n}-card.jpg`) : null]);
+      if (!frame) continue;
+      const c = document.createElement("canvas"); c.width = W; c.height = H;
+      const g = c.getContext("2d"); g.drawImage(frame, 0, 0, W, H);
+      if (card) g.drawImage(card, f.crop[0], f.crop[1], f.crop[2], f.crop[3]);
+      Object.defineProperties(c, { videoWidth: { value: W }, videoHeight: { value: H }, readyState: { value: 4 } });
+      cam = c;
+      const t0 = performance.now(), r = await scanner.read(c), ms = Math.round(performance.now() - t0);
+      rows.push({ i: f.i, at: f.at, phone: { card: f.card, best: f.best, code: f.confirmed, ms: f.times?.total },
+        now: { card: DATA.cards[r.card]?.[0] ?? null, best: r.best != null ? +r.best.toFixed(3) : null, code: r.confirmed || null, ms } });
+    }
+  } finally { cam = keep; scanner.stop(); }
+  const codes = (k) => rows.filter((r) => r[k].code).length;
+  const summary = { frames: rows.length, codesPhone: codes("phone"), codesNow: codes("now"),
+    cardsNow: [...new Set(rows.map((r) => r.now.code).filter(Boolean))], cardsPhone: [...new Set(rows.map((r) => r.phone.code).filter(Boolean))] };
+  if (log) console.table(rows.map((r) => ({ i: r.i, at: r.at, phoneCard: r.phone.card, phoneCode: r.phone.code, nowCard: r.now.card, nowCode: r.now.code, nowBest: r.now.best })));
+  return { summary, rows };
+}
 /* ----- replay (computer, from the console): run a recorded frame through the scanner again ----- */
 let replaying = null;
 async function replayFrame(img, meta, passes = 4) {
@@ -1913,7 +2001,9 @@ function commit(it, source) {
   else { items.unshift(it); lastAdded = { id: it.id, merged: false }; }
   saveItems(); renderLast();
   if (source === "manual") toast(`${(twin || it).nameFR} ajoutée`);
-  if (source === "scan" || source === "manual") askVersion(lastAdded.id);
+  // while scanning, the rarity is chosen with the "Quelle rareté ?" buttons of the last-card panel (a
+  // pop-up on top of them covered the scan buttons); manual adds still get the pop-up
+  if (source === "manual") askVersion(lastAdded.id);
 }
 /* ----- several versions under the same code (e.g. RA05-FR070): ask which one, right when it is scanned ----- */
 /** Small picture of one version (games whose database has pictures: Riftbound, One Piece). */
@@ -3691,6 +3781,6 @@ bindSettings(); renderList(); renderSessionBar(); renderLast(); renderAccount();
 if (!sb) route();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 window.__cs = { // debug helpers
-  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, getEngine, readCodeArea, askVisualCard, askVersion, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
+  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, getEngine, readCodeArea, askVisualCard, askVersion, replayVisualSession, get rec() { return rec; }, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
   async testStream(s) { stream = s; video.srcObject = s; await video.play(); await getEngine(); scanning = wantScan = true; reads = []; changed = true; loop(); },
 };
