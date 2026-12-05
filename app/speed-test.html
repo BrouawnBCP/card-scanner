@@ -71,7 +71,8 @@ if (MODE === "worker") {
       log(`Navigateur : ${navigator.userAgent}`);
       const w = new Worker("visual-scan/embed-worker.js?gpu=1&t=" + Date.now());
       const ask = (data, transfer = []) => new Promise((ok, ko) => {
-        w.onmessage = (e) => e.data.type === "error" ? ko(new Error(e.data.message)) : ok(e.data);
+        // "step" messages tell the preparation's progress: shown, not taken for the answer
+        w.onmessage = (e) => e.data.type === "step" ? step("   … " + e.data.step) : e.data.type === "error" ? ko(new Error(e.data.message)) : ok(e.data);
         w.onerror = (e) => ko(new Error(e.message || "erreur du worker"));
         w.postMessage(data, transfer);
       });
