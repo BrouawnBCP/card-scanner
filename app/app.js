@@ -843,7 +843,11 @@ async function readCodeStrip(r, { detMax = 0 } = {}) {
 }
 /** The code strip read on the card found by the artwork scanner (window.__stripDet overrides the text-finder
     size when comparing settings on recorded sessions). */
-const visualStrip = (r) => readCodeStrip(r, { detMax: window.__stripDet ?? 0 });
+// detMax 800: the text finder works on at most 800 px. Its memory never goes down during a session and follows
+// the largest strip read: 172 MB for a card filling the picture (960×1056) against 100 MB at most with 800
+// (measured). With WebGPU running too, the larger one made iOS close the page (during this very reading). On 5
+// recorded sessions (240 frames) 800 reads the same 23 codes as no limit (52 reads vs 48); 640 loses one.
+const visualStrip = (r) => readCodeStrip(r, { detMax: window.__stripDet ?? 800 });
 /** Set code in an area cut out by the artwork scanner (straightened, already enlarged). */
 async function readCodeArea(area) {
   grayStretch(area); // dark code on a dark holo frame (Quarter Century, Starlight)
@@ -943,7 +947,7 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 /* WebGPU crash guard: "cs-gpu-live" is set while the WebGPU engine runs and removed when the scanner is released
    or the app goes to the background. Still there when the app starts: the page died while it ran (iOS closes a
    page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
-const GPU_ENGINE = "8";
+const GPU_ENGINE = "9";
 // "cs-gpu-step": the WebGPU engine's current step (preparation, then frames), shown in the diagnostic after a crash
 if (store.get("cs-gpu-live", null)) {
   store.set("cs-gpu-off", GPU_ENGINE); store.set("cs-gpu-crash", store.get("cs-gpu-step", "?"));
