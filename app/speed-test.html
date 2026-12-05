@@ -30,6 +30,8 @@
   <button class="alt" onclick="location.search='?mode=multi'">4 cœurs</button>
   <button class="alt" onclick="location.search='?mode=gpu'">WebGPU</button>
 </div>
+<button class="alt" onclick="location.search='?mode=worker'">WebGPU dans le worker de l'app</button>
+<button class="alt" id="gpuReset">Réactiver WebGPU dans l'app</button>
 <button id="run">Lancer le test (~30 s)</button>
 <div class="card"><pre id="out">Prêt.</pre></div>
 <button class="alt" id="cam" disabled>Essayer la détection sur la caméra</button>
@@ -41,7 +43,7 @@
 // service worker adds to this page) · ?mode=gpu (WebGPU build of ONNX Runtime, models on the graphics chip)
 const MODE = new URLSearchParams(location.search).get("mode") || "1";
 const CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
-document.write(`<script src="${CDN}${MODE === "gpu" ? "ort.webgpu.min.js" : "ort.min.js"}" crossorigin="anonymous"><\/script>`);
+if (MODE !== "worker") document.write(`<script src="${CDN}${MODE === "gpu" ? "ort.webgpu.min.js" : "ort.min.js"}" crossorigin="anonymous"><\/script>`);
 </script>
 <script>
 const $ = id => document.getElementById(id);
@@ -51,6 +53,52 @@ const ms = t => `${t.toFixed(0)} ms`;
 const median = a => [...a].sort((x, y) => x - y)[a.length >> 1];
 let pose, embed;
 
+// Re-enables WebGPU in the app after its crash guard turned it off on this phone.
+$("gpuReset").onclick = () => {
+  localStorage.removeItem("cs-gpu-off"); localStorage.removeItem("cs-gpu-live");
+  $("gpuReset").textContent = "WebGPU réactivé dans l'app ✓";
+};
+
+// ?mode=worker: the app's own engine (visual-scan/embed-worker.js, WebGPU build) alone, in its worker, with
+// nothing else running (no camera, no code reader): tells whether WebGPU in a worker is what closes the page.
+if (MODE === "worker") {
+  $("modeName").textContent = `WebGPU dans le worker de l'app (${navigator.gpu ? "WebGPU disponible" : "WebGPU absent"})`;
+  $("run").onclick = async () => {
+    $("run").disabled = true; lines.length = 0;
+    // written before each step and kept on the phone: if the page closes, the next visit says where it stopped
+    const step = (s) => { localStorage.setItem("cs-speed-step", s); log(s); };
+    try {
+      log(`Navigateur : ${navigator.userAgent}`);
+      const w = new Worker("visual-scan/embed-worker.js?gpu=1&t=" + Date.now());
+      const ask = (data, transfer = []) => new Promise((ok, ko) => {
+        w.onmessage = (e) => e.data.type === "error" ? ko(new Error(e.data.message)) : ok(e.data);
+        w.onerror = (e) => ko(new Error(e.message || "erreur du worker"));
+        w.postMessage(data, transfer);
+      });
+      let t0 = performance.now();
+      step("1/3 Préparation de WebGPU dans le worker (modèles + premier passage)…");
+      await ask({ type: "init", base: new URL("./", location.href).href });
+      log(`   prêt en ${ms(performance.now() - t0)}`);
+      step("2/3 Analyse de 30 images (960×540)…");
+      const W = 960, H = 540, times = [];
+      for (let i = 0; i < 30; i++) {
+        const px = new Uint8ClampedArray(W * H * 4); for (let k = 0; k < px.length; k += 97) px[k] = (k * 31 + i) & 255;
+        t0 = performance.now(); const r = await ask({ type: "frame", pixels: px, width: W, height: H }, [px.buffer]);
+        times.push(performance.now() - t0); if (i === 0) log(`   1re image : coins ${r.poseMs} ms · empreinte ${r.embedMs} ms`);
+      }
+      log(`   médiane ${ms(median(times))} par image`);
+      step("3/3 Terminé sans fermeture de la page ✓");
+      w.terminate();
+      $("copy").hidden = false;
+    } catch (err) { log("ERREUR : " + (err.message || err)); }
+    localStorage.removeItem("cs-speed-step");
+    $("run").disabled = false;
+  };
+  const prev = localStorage.getItem("cs-speed-step");
+  if (prev) { log(`⚠ La dernière fois, la page s'est fermée pendant : « ${prev} »`); localStorage.removeItem("cs-speed-step"); }
+}
+
+if (MODE !== "worker") {
 ort.env.wasm.wasmPaths = CDN;
 ort.env.wasm.numThreads = MODE === "multi" && self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 // WebGPU alone (no silent fallback): an error says plainly that it does not work on this phone
@@ -135,6 +183,8 @@ $("cam").onclick = async () => {
   };
   step();
 };
+
+}
 
 $("copy").onclick = async () => {
   try { await navigator.clipboard.writeText(lines.join("\n")); $("copy").textContent = "Rapport copié ✓"; }
