@@ -1204,6 +1204,9 @@ async function scanFrame() {
     visualFrameAt = performance.now();
     if (await scanVisualCard()) return;
     if (GPU_TEST.has("noocr")) { setStatus("Mode test : lecture du code désactivée"); return; }
+    // test 5: the ordinary reading (frames where the artwork scanner sees no card) is skipped; the artwork
+    // scanner and its code reading stay as usual
+    if (GPU_TEST.has("noordinary")) { setStatus("Mode test : lecture ordinaire coupée — présente une carte"); return; }
     gpuMark("lecture ordinaire (aucune carte reconnue par l'image)");
   }
   const r = guideInVideo();
