@@ -35,6 +35,7 @@
 <button id="run">Lancer le test (~30 s)</button>
 <div class="card"><pre id="out">Prêt.</pre></div>
 <button class="alt" id="cam" disabled>Essayer la détection sur la caméra</button>
+<button class="alt" id="camOcr" hidden disabled>Test A : caméra + worker WebGPU + lecteur de code</button>
 <div class="wrap" id="wrap" hidden><canvas id="view"></canvas></div>
 <video id="v" playsinline muted autoplay></video>
 <button class="alt" id="copy" hidden>Copier le rapport</button>
@@ -43,7 +44,9 @@
 // service worker adds to this page) · ?mode=gpu (WebGPU build of ONNX Runtime, models on the graphics chip)
 const MODE = new URLSearchParams(location.search).get("mode") || "1";
 const CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
-if (MODE !== "worker") document.write(`<script src="${CDN}${MODE === "gpu" ? "ort.webgpu.min.js" : "ort.min.js"}" crossorigin="anonymous"><\/script>`);
+// worker mode: the app's own code reader engine (older ONNX Runtime, PaddleOCR models), for test A
+if (MODE === "worker") document.write(`<script src="vendor/ort/ort.min.js"><\/script>`);
+else document.write(`<script src="${CDN}${MODE === "gpu" ? "ort.webgpu.min.js" : "ort.min.js"}" crossorigin="anonymous"><\/script>`);
 </script>
 <script>
 const $ = id => document.getElementById(id);
@@ -61,6 +64,82 @@ $("gpuReset").onclick = () => {
 
 // ?mode=worker: the app's own engine (visual-scan/embed-worker.js, WebGPU build) alone, in its worker, with
 // nothing else running (no camera, no code reader): tells whether WebGPU in a worker is what closes the page.
+/* The app's code reader, copied as is from app.js (getEngine, grab, detectText, recognize): same engine
+   (vendor/ort, in its own background worker), same PaddleOCR models, same picture handling. */
+let ocrP = null;
+function ocrEngine() {
+  return ocrP ??= (async () => {
+    ort.env.wasm.wasmPaths = new URL("vendor/ort/", location.href).href;
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.proxy = true;
+    const opt = { executionProviders: ["wasm"], graphOptimizationLevel: "all" };
+    const [det, rec, keysTxt] = await Promise.all([
+      ort.InferenceSession.create("vendor/paddle/det.onnx", opt),
+      ort.InferenceSession.create("vendor/paddle/rec.onnx", opt),
+      fetch("vendor/paddle/keys.txt").then((r) => r.text()),
+    ]);
+    const keys = keysTxt.split(/\r?\n/); if (keys.at(-1) === "") keys.pop(); keys.push(" ");
+    return { det, rec, keys };
+  })();
+}
+function grab(src, x, y, w, h, max = 960) {
+  const s = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+  const g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingQuality = "high";
+  g.drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
+  return c;
+}
+async function detectText({ det }, c, maxSide = 0) {
+  const ds = maxSide ? Math.min(1, maxSide / Math.max(c.width, c.height)) : 1;
+  const W = Math.max(32, Math.round((c.width * ds) / 32) * 32), H = Math.max(32, Math.round((c.height * ds) / 32) * 32);
+  const t = document.createElement("canvas"); t.width = W; t.height = H;
+  const g = t.getContext("2d", { willReadFrequently: true }); g.drawImage(c, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
+  const mean = [0.485, 0.456, 0.406], std = [0.229, 0.224, 0.225];
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) f[k * n + i] = (d[i * 4 + k] / 255 - mean[k]) / std[k];
+  const out = await det.run({ [det.inputNames[0]]: new ort.Tensor("float32", f, [1, 3, H, W]) });
+  const p = out[det.outputNames[0]].data;
+  const seen = new Uint8Array(n), boxes = [], stack = [];
+  for (let i = 0; i < n; i++) {
+    if (seen[i] || p[i] < 0.3) continue;
+    let x0 = W, y0 = H, x1 = 0, y1 = 0, cnt = 0, sum = 0;
+    stack.push(i); seen[i] = 1;
+    while (stack.length) {
+      const j = stack.pop(), x = j % W, y = (j / W) | 0;
+      cnt++; sum += p[j]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const k of [j - 1, j + 1, j - W, j + W]) {
+        if (k < 0 || k >= n || seen[k] || p[k] < 0.3) continue;
+        if ((k === j - 1 && x === 0) || (k === j + 1 && x === W - 1)) continue;
+        seen[k] = 1; stack.push(k);
+      }
+    }
+    if (cnt < 12 || sum / cnt < 0.5) continue;
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1, off = (bw * bh * 1.5) / (2 * (bw + bh));
+    const sx = c.width / W, sy = c.height / H;
+    const bx = Math.max(0, x0 - off) * sx, by = Math.max(0, y0 - off) * sy;
+    boxes.push({ x: bx, y: by, w: Math.min(c.width, (x1 + off + 1) * sx) - bx, h: Math.min(c.height, (y1 + off + 1) * sy) - by });
+  }
+  return boxes;
+}
+async function recognize({ rec, keys }, c, b) {
+  const H = 48, W = Math.min(960, Math.max(48, Math.round(b.w * H / b.h)));
+  const t = document.createElement("canvas"); t.width = W; t.height = H;
+  const g = t.getContext("2d", { willReadFrequently: true }); g.imageSmoothingQuality = "high";
+  g.drawImage(c, b.x, b.y, b.w, b.h, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) f[k * n + i] = d[i * 4 + k] / 127.5 - 1;
+  const out = await rec.run({ [rec.inputNames[0]]: new ort.Tensor("float32", f, [1, 3, H, W]) });
+  const o = out[rec.outputNames[0]], [, T, C] = o.dims;
+  let s = "", prev = 0;
+  for (let i = 0; i < T; i++) {
+    let bi = 0, bv = -1; for (let k = 0; k < C; k++) { const v = o.data[i * C + k]; if (v > bv) { bv = v; bi = k; } }
+    if (bi !== 0 && bi !== prev) s += keys[bi - 1] ?? "";
+    prev = bi;
+  }
+  return s;
+}
+
 if (MODE === "worker") {
   $("modeName").textContent = `WebGPU dans le worker de l'app (${navigator.gpu ? "WebGPU disponible" : "WebGPU absent"})`;
   $("run").onclick = async () => {
@@ -91,32 +170,53 @@ if (MODE === "worker") {
       step("3/3 Terminé sans fermeture de la page ✓");
       $("copy").hidden = false;
       // then the camera, the app's way: a 960 px copy of each frame sent to the same worker
-      $("cam").disabled = false;
-      $("cam").onclick = async () => {
+      $("cam").disabled = false; $("camOcr").hidden = false; $("camOcr").disabled = false;
+      $("cam").onclick = () => camLoop(false);
+      $("camOcr").onclick = () => camLoop(true);
+      // the camera, the app's way: a 960 px copy of each frame sent to the same worker; with `ocr` (test A), the
+      // app's code reader also reads the card's lower part at full camera resolution on every frame, as the
+      // scanner does
+      async function camLoop(ocr) {
+        $("cam").disabled = $("camOcr").disabled = true;
         const video = $("v"), view = $("view"), ctx = view.getContext("2d");
+        let eng = null;
+        if (ocr) { localStorage.setItem("cs-speed-step", "test A : chargement du lecteur de code"); eng = await ocrEngine(); }
         const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
         video.srcObject = stream; await video.play();
-        $("wrap").hidden = false; $("cam").disabled = true;
+        $("wrap").hidden = false;
         const sm = document.createElement("canvas"), sc = sm.getContext("2d", { willReadFrequently: true });
-        const times = []; let n = 0;
-        localStorage.setItem("cs-speed-step", "caméra + worker WebGPU");
+        const times = [], otimes = []; let n = 0, text = "";
         while (true) {
           const W = video.videoWidth, H = video.videoHeight;
           if (!W) { await new Promise((r) => setTimeout(r, 100)); continue; }
+          localStorage.setItem("cs-speed-step", `${ocr ? "test A (caméra + worker + lecteur de code)" : "caméra + worker WebGPU"} : après ${n} images`);
           const k = 960 / Math.max(W, H); sm.width = Math.round(W * k); sm.height = Math.round(H * k);
           sc.drawImage(video, 0, 0, sm.width, sm.height);
           const px = sc.getImageData(0, 0, sm.width, sm.height).data;
           const r = await ask({ type: "frame", pixels: px, width: sm.width, height: sm.height }, [px.buffer]);
           times.push(r.poseMs + r.embedMs); if (times.length > 20) times.shift(); n++;
+          if (eng) {
+            // the card's lower part (set code line), straight from the camera frame, at most 960 px
+            const xs = r.quad.map((p) => p[0] * W), ys = r.quad.map((p) => p[1] * H);
+            const x0 = Math.max(0, Math.min(...xs)), x1 = Math.min(W, Math.max(...xs)), y0 = Math.max(0, Math.min(...ys)), y1 = Math.min(H, Math.max(...ys));
+            if (x1 - x0 > 20 && y1 - y0 > 20) {
+              const t0 = performance.now();
+              const strip = grab(video, x0, y0 + (y1 - y0) * 0.6, x1 - x0, (y1 - y0) * 0.25);
+              const boxes = (await detectText(eng, strip)).filter((b) => b.w > b.h * 2).slice(0, 3);
+              const read = []; for (const b of boxes) read.push(await recognize(eng, strip, b));
+              text = read.join(" | "); otimes.push(performance.now() - t0); if (otimes.length > 20) otimes.shift();
+            }
+          }
           view.width = W; view.height = H; ctx.drawImage(video, 0, 0);
           ctx.lineWidth = Math.max(4, W / 200); ctx.strokeStyle = "#5fd38d"; ctx.beginPath();
           r.quad.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H)); ctx.closePath(); ctx.stroke();
-          ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 0, W, W / 12);
+          ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 0, W, W / (ocr ? 7 : 12));
           ctx.fillStyle = "#fff"; ctx.font = `${W / 24}px system-ui`;
           ctx.fillText(`worker : ${median(times).toFixed(0)} ms · score ${r.top[0].score.toFixed(2)} · ${n} images`, W / 40, W / 16);
+          if (ocr) ctx.fillText(`code : ${otimes.length ? median(otimes).toFixed(0) : "—"} ms · ${text.slice(0, 40) || "—"}`, W / 40, W / 8.5);
           await new Promise((res) => setTimeout(res, 150));
         }
-      };
+      }
       localStorage.removeItem("cs-speed-step");
     } catch (err) { log("ERREUR : " + (err.message || err)); localStorage.removeItem("cs-speed-step"); }
     $("run").disabled = false;
