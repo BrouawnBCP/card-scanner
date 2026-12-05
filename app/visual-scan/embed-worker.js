@@ -5,6 +5,33 @@
 // ?gpu=1: the WebGPU build, models on the graphics chip (iPhone 16e: corners 63 ms instead of 608 ms, but about
 // 7 s to prepare the first time). The scanner starts on the ordinary build and moves to this one once it is ready.
 const GPU = new URLSearchParams(self.location.search).has("gpu");
+// the engine's WebAssembly memory (it only grows), reported with each answer: what this worker really holds
+const wasmMems = [];
+for (const k of ["instantiate", "instantiateStreaming"]) {
+  const f = WebAssembly[k]; if (!f) continue;
+  WebAssembly[k] = (...a) => f.apply(WebAssembly, a).then((r) => {
+    for (const v of Object.values((r.instance || r).exports || {})) if (v instanceof WebAssembly.Memory) wasmMems.push(v);
+    return r;
+  });
+}
+{ // memory created by the engine itself (then handed to WebAssembly) is caught here
+  const M = WebAssembly.Memory;
+  const Hooked = function (d) { const m = new M(d); wasmMems.push(m); return m; };
+  Hooked.prototype = M.prototype; WebAssembly.Memory = Hooked;
+}
+// graphics chip memory reserved by WebGPU (buffers made minus buffers destroyed)
+let gpuBytes = 0;
+if (self.GPUDevice) {
+  const cb = GPUDevice.prototype.createBuffer;
+  GPUDevice.prototype.createBuffer = function (d) {
+    const b = cb.call(this, d), size = d.size || 0; gpuBytes += size;
+    const ds = b.destroy.bind(b); let gone = false;
+    b.destroy = () => { if (!gone) { gone = true; gpuBytes -= size; } return ds(); };
+    return b;
+  };
+}
+const gpuMB = () => Math.round(gpuBytes / 1048576);
+const memMB = () => Math.round(wasmMems.reduce((s, m) => s + m.buffer.byteLength, 0) / 1048576);
 importScripts(GPU ? "../vendor/ort-1.31/ort.webgpu.min.js" : "../vendor/ort-1.31/ort.wasm.min.js");
 ort.env.wasm.wasmPaths = new URL("../vendor/ort-1.31/", self.location.href).href;
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
@@ -143,7 +170,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "init") {
       await init(data.base);
-      self.postMessage({ type: "ready" });
+      self.postMessage({ type: "ready", memMB: memMB(), gpuMB: gpuMB() });
       return;
     }
     const { pixels, width: W, height: H } = data;
@@ -162,7 +189,7 @@ self.onmessage = async ({ data }) => {
     lastTop = top[0].score;
     const t2 = performance.now();
     self.postMessage({ type: "result", quad: quad.map(([x, y]) => [x / W, y / H]), top, posed,
-      poseMs: Math.round(t1 - t0), embedMs: Math.round(t2 - t1) });
+      poseMs: Math.round(t1 - t0), embedMs: Math.round(t2 - t1), memMB: memMB(), gpuMB: gpuMB() });
   } catch (error) {
     self.postMessage({ type: "error", message: String(error && error.message || error) });
   }

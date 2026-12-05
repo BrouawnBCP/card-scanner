@@ -18,8 +18,8 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   // ~0.1 s a frame), started once `after` (the app's code reader) is loaded; the ordinary one only if WebGPU fails.
   // Both at once, with the camera and the code reader loading too, used too much memory: iOS closed the page.
   // Until an engine is ready the app reads codes its usual way.
-  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=7${gpu ? "&gpu=1" : ""}`, import.meta.url);
-  let worker = null, usingGpu = false;
+  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=8${gpu ? "&gpu=1" : ""}`, import.meta.url);
+  let worker = null, usingGpu = false, lastMem = null;
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
   const small = document.createElement("canvas");
@@ -126,6 +126,8 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
     accept(code) { lastCode = code; },
     /** Back on the scanner after a pause (the engine is kept a few minutes): start from a clean state. */
     reset() { lastCode = null; identity = undefined; absentSince = null; evidence.reset(); },
+    /** Memory held by the engine (MB): its WebAssembly memory and, with WebGPU, the graphics chip buffers. */
+    get mem() { return lastMem; },
     /** Engine in use, for the diagnostic display: "gpu", "cpu" or "" (not ready). */
     get engine() { return stopped || !initialized ? "" : usingGpu ? "gpu" : "cpu"; },
     async read(video) {
@@ -142,6 +144,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const pixels = smallContext.getImageData(0, 0, small.width, small.height).data;
       const result = await request({ type: "frame", pixels, width: small.width, height: small.height }, [pixels.buffer]);
       if (!result) return { handled: false };
+      lastMem = { wasm: result.memMB, gpu: result.gpuMB };
       const top = result.top.map((t) => ({ card: cardOfId.get(t.id), score: t.score })).filter((t) => t.card !== undefined);
       const best = top[0]?.score ?? 0, sure = top.length > 1 && best - top[1].score >= SURE_GAP;
       record("visual-frame", { best: +best.toFixed(3), sure, posed: result.posed, poseMs: result.poseMs, embedMs: result.embedMs });
