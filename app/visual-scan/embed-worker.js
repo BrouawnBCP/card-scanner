@@ -36,6 +36,35 @@ importScripts(GPU ? "../vendor/ort-1.31/ort.webgpu.min.js" : "../vendor/ort-1.31
 ort.env.wasm.wasmPaths = new URL("../vendor/ort-1.31/", self.location.href).href;
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 const EP = GPU ? ["webgpu"] : ["wasm"];
+// Memory settings tried on the iPhone (Safari's WebGPU made the page peak near its 2 GB limit), chosen by
+// ?opt=… in the worker's address (test page only for now):
+//   gpuio   input and outputs kept on the graphics chip (no copy back and forth at each frame)
+//   capture gpuio + "graph capture": the run is recorded once and replayed without new allocations
+//   basic   lighter model optimisation when the session is created
+//   noarena no pre-reserved memory pool
+const OPT = new Set((new URLSearchParams(self.location.search).get("opt") || "").split(",").filter(Boolean));
+const CAPTURE = GPU && OPT.has("capture"), GPU_IO = GPU && (CAPTURE || OPT.has("gpuio"));
+const SESSION = {
+  executionProviders: EP,
+  ...(OPT.has("basic") ? { graphOptimizationLevel: "basic" } : {}),
+  ...(OPT.has("noarena") ? { enableCpuMemArena: false, enableMemPattern: false } : {}),
+  ...(GPU_IO ? { preferredOutputLocation: "gpu-buffer" } : {}),
+  ...(CAPTURE ? { enableGraphCapture: true } : {}),
+};
+let device = null, gpuIO = null;
+/** One run of a model on a float input: its outputs as plain arrays (from the graphics chip when gpuio). */
+async function runModel(sess, which, buf, dims) {
+  if (!gpuIO) {
+    const out = await sess.run({ image: new ort.Tensor("float32", buf, dims) });
+    return Object.fromEntries(Object.entries(out).map(([k, t]) => [k, t.data]));
+  }
+  const io = gpuIO[which];
+  device.queue.writeBuffer(io.buf, 0, buf);
+  const out = await sess.run({ image: io.tensor });
+  const res = {};
+  for (const [k, t] of Object.entries(out)) { res[k] = await t.getData(); if (!CAPTURE) t.dispose(); }
+  return res;
+}
 
 const ART = [0.12, 0.185, 0.76, 0.52];            // artwork box inside a Yu-Gi-Oh card (fractions)
 const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
@@ -55,7 +84,7 @@ async function init(base) {
   // the index is completed each night with the new cards: its small description (ids + hash) is always asked
   // to the server, the 7 MB index itself is kept by the phone until its hash changes
   const metaP = fetch(base + "models/index-ygo.json", { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); });
-  const create = (f) => ort.InferenceSession.create(base + "models/" + f + V, { executionProviders: EP });
+  const create = (f) => ort.InferenceSession.create(base + "models/" + f + V, SESSION);
   // WebGPU creates one session at a time ("another WebGPU EP inference session is being created");
   // each step is told to the page: if the page is closed, the diagnostic says during which one
   const step = (s) => { if (GPU) self.postMessage({ type: "step", step: s }); };
@@ -73,12 +102,21 @@ async function init(base) {
   for (let i = 0; i < 65536; i++) table[i] = half(i);
   index = new Float32Array(raw.length);
   for (let i = 0; i < raw.length; i++) index[i] = table[raw[i]];
+  if (GPU_IO) {
+    // input buffers on the graphics chip, made once; each frame only writes into them
+    device = await ort.env.webgpu.device;
+    const mk = (n, dims) => {
+      const buf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+      return { buf, tensor: ort.Tensor.fromGpuBuffer(buf, { dataType: "float32", dims }) };
+    };
+    gpuIO = { pose: mk(poseBuf.length, [1, 3, POSE, POSE]), embed: mk(embBuf.length, [1, 3, EMB, EMB]) };
+  }
   if (GPU) {
     // the first run on the graphics chip prepares everything (seconds): done here, before any real frame
     step("premier passage des coins");
-    await pose.run({ image: new ort.Tensor("float32", poseBuf, [1, 3, POSE, POSE]) });
+    await runModel(pose, "pose", poseBuf, [1, 3, POSE, POSE]);
     step("premier passage des empreintes");
-    await embed.run({ image: new ort.Tensor("float32", embBuf, [1, 3, EMB, EMB]) });
+    await runModel(embed, "embed", embBuf, [1, 3, EMB, EMB]);
   }
 }
 
@@ -126,8 +164,8 @@ async function detect(px, W, H) {
     sample(px, W, H, (x + 0.5) * W / POSE - 0.5, (y + 0.5) * H / POSE - 0.5, tmp, 0);
     const i = y * POSE + x; f[i] = tmp[0] / 255; f[n + i] = tmp[1] / 255; f[2 * n + i] = tmp[2] / 255;
   }
-  const out = await pose.run({ image: new ort.Tensor("float32", f, [1, 3, POSE, POSE]) });
-  const sc = out.scores.data, kp = out.keypoints.data;
+  const out = await runModel(pose, "pose", f, [1, 3, POSE, POSE]);
+  const sc = out.scores, kp = out.keypoints;
   let best = 0; for (let q = 1; q < sc.length; q++) if (sc[q] > sc[best]) best = q;
   const pts = [];
   for (let c = 0; c < 4; c++) {
@@ -146,8 +184,8 @@ async function fingerprint(px, W, H, q) {
     const i = y * EMB + x;
     for (let c = 0; c < 3; c++) f[c * n + i] = (tmp[c] / 255 - MEAN[c]) / STD[c];
   }
-  const out = await embed.run({ image: new ort.Tensor("float32", f, [1, 3, EMB, EMB]) });
-  const v = Object.values(out)[0].data;
+  const out = await runModel(embed, "embed", f, [1, 3, EMB, EMB]);
+  const v = Object.values(out)[0];
   let s = 0; for (let j = 0; j < dim; j++) s += v[j] * v[j];
   s = Math.sqrt(s) || 1;
   const vn = new Float32Array(dim); for (let j = 0; j < dim; j++) vn[j] = v[j] / s;
@@ -170,7 +208,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "init") {
       await init(data.base);
-      self.postMessage({ type: "ready", memMB: memMB(), gpuMB: gpuMB() });
+      self.postMessage({ type: "ready", memMB: memMB(), gpuMB: gpuMB(), opt: [...OPT].join(",") });
       return;
     }
     const { pixels, width: W, height: H } = data;

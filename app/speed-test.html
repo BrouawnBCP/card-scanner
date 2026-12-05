@@ -148,7 +148,9 @@ if (MODE === "worker") {
     const step = (s) => { localStorage.setItem("cs-speed-step", s); log(s); };
     try {
       log(`Navigateur : ${navigator.userAgent}`);
-      const w = new Worker("visual-scan/embed-worker.js?gpu=1&t=" + Date.now());
+      const OPTS = new URLSearchParams(location.search).get("opt") || ""; // memory settings tried (see embed-worker.js)
+      log(`Réglage : ${OPTS || "aucun (référence)"}`);
+      const w = new Worker("visual-scan/embed-worker.js?gpu=1&t=" + Date.now() + (OPTS ? "&opt=" + encodeURIComponent(OPTS) : ""));
       const ask = (data, transfer = []) => new Promise((ok, ko) => {
         // "step" messages tell the preparation's progress: shown, not taken for the answer
         w.onmessage = (e) => e.data.type === "step" ? step("   … " + e.data.step) : e.data.type === "error" ? ko(new Error(e.data.message)) : ok(e.data);
