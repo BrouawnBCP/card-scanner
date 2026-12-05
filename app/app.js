@@ -938,18 +938,28 @@ function showHint(kind) {
 const visualOn = () => settings.visualScan !== false && game === "ygo";
 let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, visualMisses = 0;
 
-function releaseVisualScanner() {
-  visualGeneration++;
+// After a scan the engine is kept a few minutes (idle: no frame, no work), so coming back to the Scanner does
+// not prepare WebGPU again (~7 s); app in the background or another game: released at once.
+const VISUAL_KEEP_MS = 5 * 60_000, VISUAL_MIN_FRAME_MS = 140;
+let visualFrameAt = 0;
+let visualIdleTimer = null;
+function releaseVisualScanner(now = false) {
   const cv = $("cardOutline"); cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
+  visualEngaged = false;
+  clearTimeout(visualIdleTimer); visualIdleTimer = null;
+  if (!now && visualScanner) { visualIdleTimer = setTimeout(() => releaseVisualScanner(true), VISUAL_KEEP_MS); return; }
+  visualGeneration++;
   visualScanner?.stop();
   visualScanner = visualWarmup = null;
-  visualEngaged = false;
 }
 
 function warmVisualScanner() {
-  if (!visualOn() || document.hidden || visualWarmup || !DATA?.prints) return;
+  if (!visualOn() || document.hidden || !DATA?.prints) return;
+  // kept from the last scan: reused as is
+  if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
+  if (visualWarmup) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=25").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=26").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -1057,7 +1067,7 @@ async function scanVisualCard() {
     if (settings.debug && result.times) {
       const t = result.times, [en, fr] = result.card != null ? DATA.cards[result.card] : [];
       $("debug").hidden = false;
-      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
+      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : "processeur"})\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
     }
     drawCardOutline(result.handled ? result.quad : null, result.confirmed || visual.done === result.card);
     if (!result.handled) {
@@ -1142,6 +1152,11 @@ async function scanFrame() {
   // ordinary reading only runs when it sees no known card or is not loaded yet.
   if (visualOn() && !replaying) {
     visualEngaged = true;
+    // at most ~7 frames a second: with WebGPU an empty frame takes under 0.1 s, analysing more would only
+    // heat the phone
+    const wait = visualFrameAt + VISUAL_MIN_FRAME_MS - performance.now();
+    if (wait > 0) await sleep(wait);
+    visualFrameAt = performance.now();
     if (await scanVisualCard()) return;
   }
   const r = guideInVideo();
@@ -1495,6 +1510,7 @@ function recSaveVisual(fr, result) {
     i: ++rec.n, kind: "visual", at: rnd(fr.t - rec.t0), ms: rnd(performance.now() - fr.t), game, video: [W, H],
     handled: !!result.handled, card: names([result.card])[0] ?? null, candidates: names(result.candidates), best: result.best != null ? +result.best.toFixed(3) : null,
     sure: !!result.sure, confirmed: result.confirmed || null, code: result.code || null, times: result.times || null,
+    engine: visualScanner?.engine || null,
     quad: result.quad ? result.quad.map((p) => p.map(rnd)) : null, crop: crop ? [...crop.pos, crop.width, crop.height] : null, status: $("status").textContent,
   };
   const toBlob = (c, q) => new Promise((ok) => c.toBlob(ok, "image/jpeg", q));
@@ -1557,14 +1573,16 @@ $("debugRec").addEventListener("click", async () => {
 /* ----- replay (computer, from the console): a recorded artwork-scanner session, frame by frame, through the
    current scanner. `base` = URL of the unzipped recording folder (session.json + frames/). Each frame is rebuilt
    at camera size: the 1280 px frame enlarged, with the full-resolution card pasted back where it was. ----- */
-async function replayVisualSession(base, { log = true } = {}) {
+async function replayVisualSession(base, { log = true, gpu = false } = {}) {
   const info = await (await fetch(base + "session.json")).json();
   const frames = info.frames.filter((f) => f.kind === "visual");
   const { createVisualScanner } = await import(`./visual-scan.js?replay=${Date.now()}`);
-  let ready = false, failed = null;
-  const scanner = createVisualScanner(readCodeArea, (t, d) => { if (t === "visual-ready") ready = true; if (t === "visual-error") failed = d; },
-    { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip });
-  while (!ready && !failed) await sleep(100);
+  let ready = false, failed = null, gpuDone = !gpu;   // gpu: wait for the WebGPU engine before replaying
+  const scanner = createVisualScanner(readCodeArea, (t, d) => {
+    if (t === "visual-ready") ready = true; if (t === "visual-error") failed = d;
+    if (t === "visual-gpu-ready" || t === "visual-gpu-failed") { gpuDone = true; if (log) console.log(t, d); }
+  }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip });
+  while ((!ready || !gpuDone) && !failed) await sleep(100);
   if (failed) throw new Error("scanner: " + JSON.stringify(failed));
   const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = src; });
   const keep = cam, rows = [];
@@ -1580,7 +1598,8 @@ async function replayVisualSession(base, { log = true } = {}) {
       cam = c;
       const t0 = performance.now(), r = await scanner.read(c), ms = Math.round(performance.now() - t0);
       rows.push({ i: f.i, at: f.at, phone: { card: f.card, best: f.best, code: f.confirmed, ms: f.times?.total },
-        now: { card: DATA.cards[r.card]?.[0] ?? null, best: r.best != null ? +r.best.toFixed(3) : null, code: r.confirmed || null, ms } });
+        now: { card: DATA.cards[r.card]?.[0] ?? null, best: r.best != null ? +r.best.toFixed(3) : null, code: r.confirmed || null, ms,
+          pose: r.times?.pose, embed: r.times?.embed, engine: scanner.engine } });
     }
   } finally { cam = keep; scanner.stop(); }
   const codes = (k) => rows.filter((r) => r[k].code).length;
@@ -3158,7 +3177,7 @@ function updateHomeSync(state) {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && (scanning || stream)) stopCamera(true); // app in the background: release the camera
-  else if (document.hidden && visualWarmup) releaseVisualScanner();
+  if (document.hidden && visualWarmup) releaseVisualScanner(true);
   else if (!document.hidden && wantScan && !scanning && !$("view-scan").hidden) startCamera();
   else if (!document.hidden && view === "scan") warmVisualScanner();
 });
@@ -3196,7 +3215,7 @@ $("foilBtn").addEventListener("click", () => {
 $("gameMode").addEventListener("click", (e) => {
   const b = e.target.closest("[data-game]"); if (!b || b.dataset.game === game) return;
   game = b.dataset.game; settings.game = game; store.set("cs-settings", settings);
-  releaseVisualScanner(); // the Yu-Gi-Oh visual engine never keeps running for another game
+  releaseVisualScanner(true); // the Yu-Gi-Oh visual engine never keeps running for another game
   if (view === "scan") warmVisualScanner(); // no-op unless the new game is Yu-Gi-Oh
   reads = []; last = null; changed = true; failStreak = 0; showHint(null);
   renderGame();

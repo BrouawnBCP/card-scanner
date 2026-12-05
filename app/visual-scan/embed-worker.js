@@ -2,9 +2,13 @@
    computes a 256-number fingerprint and returns the closest cards of the index.
    Models: card-pose.onnx (corner detector, MIT, dhvazquez/mtg_card_pose_estimation) and
    card-embed-ygo.onnx (artwork fingerprints, trained for this app). */
-importScripts("../vendor/ort-1.31/ort.wasm.min.js");
+// ?gpu=1: the WebGPU build, models on the graphics chip (iPhone 16e: corners 63 ms instead of 608 ms, but about
+// 7 s to prepare the first time). The scanner starts on the ordinary build and moves to this one once it is ready.
+const GPU = new URLSearchParams(self.location.search).has("gpu");
+importScripts(GPU ? "../vendor/ort-1.31/ort.webgpu.min.js" : "../vendor/ort-1.31/ort.wasm.min.js");
 ort.env.wasm.wasmPaths = new URL("../vendor/ort-1.31/", self.location.href).href;
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+const EP = GPU ? ["webgpu"] : ["wasm"];
 
 const ART = [0.12, 0.185, 0.76, 0.52];            // artwork box inside a Yu-Gi-Oh card (fractions)
 const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
@@ -24,9 +28,12 @@ async function init(base) {
   // the index is completed each night with the new cards: its small description (ids + hash) is always asked
   // to the server, the 7 MB index itself is kept by the phone until its hash changes
   const metaP = fetch(base + "models/index-ygo.json", { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); });
-  const [p, e, meta, bin] = await Promise.all([
-    ort.InferenceSession.create(base + "models/card-pose.onnx" + V, { executionProviders: ["wasm"] }),
-    ort.InferenceSession.create(base + "models/card-embed-ygo.onnx" + V, { executionProviders: ["wasm"] }),
+  const create = (f) => ort.InferenceSession.create(base + "models/" + f + V, { executionProviders: EP });
+  // WebGPU creates one session at a time ("another WebGPU EP inference session is being created")
+  const models = GPU ? create("card-pose.onnx").then(async (p) => [p, await create("card-embed-ygo.onnx")])
+    : Promise.all([create("card-pose.onnx"), create("card-embed-ygo.onnx")]);
+  const [[p, e], meta, bin] = await Promise.all([
+    models,
     metaP,
     metaP.then((m) => fetch(base + "models/index-ygo.bin?h=" + (m.hash || V.slice(3)))).then((r) => { if (!r.ok) throw new Error("index-ygo.bin"); return r.arrayBuffer(); }),
   ]);
@@ -35,6 +42,11 @@ async function init(base) {
   for (let i = 0; i < 65536; i++) table[i] = half(i);
   index = new Float32Array(raw.length);
   for (let i = 0; i < raw.length; i++) index[i] = table[raw[i]];
+  if (GPU) {
+    // the first run on the graphics chip prepares everything (seconds): done here, before any real frame
+    await pose.run({ image: new ort.Tensor("float32", new Float32Array(3 * POSE * POSE), [1, 3, POSE, POSE]) });
+    await embed.run({ image: new ort.Tensor("float32", new Float32Array(3 * EMB * EMB), [1, 3, EMB, EMB]) });
+  }
 }
 
 /** Bilinear sample of an RGBA image at (x, y). */

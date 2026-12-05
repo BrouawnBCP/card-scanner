@@ -14,7 +14,11 @@ const CONFUSED = new Set(["O0", "Q0", "D0", "U0", "I1", "L1", "J1", "T7", "Z2", 
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
 export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip } = {}) {
-  const worker = new Worker(new URL("./visual-scan/embed-worker.js?v=2", import.meta.url));
+  // two engines: the ordinary one (ready in ~2 s, used at once) and, where the browser has WebGPU, the graphics
+  // chip one, prepared in the background (~7 s on an iPhone 16e) and swapped in between two frames once ready.
+  // If WebGPU fails, the ordinary engine simply stays.
+  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=4${gpu ? "&gpu=1" : ""}`, import.meta.url);
+  let worker = new Worker(workerUrl(false)), gpuWorker = null, gpuReady = false, usingGpu = false;
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
   const small = document.createElement("canvas");
@@ -27,15 +31,42 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   function stop(reason) {
     if (stopped) return;
     stopped = true;
-    worker.terminate();
+    worker.terminate(); gpuWorker?.terminate(); gpuWorker = null;
     pending?.(null);
     if (reason) record("visual-error", { reason });
   }
-  worker.onmessage = ({ data }) => {
-    if (data.type === "error") stop(data.message);
-    else pending?.(data);
-  };
-  worker.onerror = (event) => stop(event.message || "Erreur du worker");
+  function listen(w) {
+    w.onmessage = ({ data }) => {
+      if (data.type === "error") stop(data.message);
+      else pending?.(data);
+    };
+    w.onerror = (event) => stop(event.message || "Erreur du worker");
+  }
+  listen(worker);
+
+  if (typeof navigator !== "undefined" && navigator.gpu) {
+    const g = new Worker(workerUrl(true));
+    gpuWorker = g;
+    const t0 = performance.now();
+    const fail = (reason) => { if (gpuWorker === g) { g.terminate(); gpuWorker = null; record("visual-gpu-failed", { reason }); } };
+    const timeout = setTimeout(() => fail("délai dépassé"), 60_000);
+    g.onerror = (event) => { clearTimeout(timeout); fail(event.message || "erreur"); };
+    g.onmessage = ({ data }) => {
+      clearTimeout(timeout);
+      if (data.type !== "ready") return fail(data.message || data.type);
+      if (gpuWorker === g && !stopped) { gpuReady = true; record("visual-gpu-ready", { ms: Math.round(performance.now() - t0) }); }
+    };
+    g.postMessage({ type: "init", base: new URL("./", import.meta.url).href });
+  }
+  /** Between two frames: the ordinary engine is replaced by the WebGPU one once it is prepared. */
+  function swapToGpu() {
+    if (!gpuReady || !gpuWorker || pending) return;
+    worker.terminate();
+    worker = gpuWorker; gpuWorker = null; gpuReady = false; usingGpu = true;
+    listen(worker);
+    initialized = true;
+    record("visual-gpu");
+  }
 
   function request(data, transfer = []) {
     if (stopped) return Promise.resolve(null);
@@ -97,7 +128,12 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   return {
     stop,
     accept(code) { lastCode = code; },
+    /** Back on the scanner after a pause (the engine is kept a few minutes): start from a clean state. */
+    reset() { lastCode = null; identity = undefined; absentSince = null; evidence.reset(); },
+    /** Engine in use, for the diagnostic display: "gpu", "cpu" or "" (not ready). */
+    get engine() { return stopped || !initialized ? "" : usingGpu ? "gpu" : "cpu"; },
     async read(video) {
+      swapToGpu();
       if (!initialized || stopped || video.readyState < 2) return { handled: false };
       const width = video.videoWidth, height = video.videoHeight;
       if (!width || !height) return { handled: false };
