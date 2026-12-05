@@ -943,7 +943,7 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 /* WebGPU crash guard: "cs-gpu-live" is set while the WebGPU engine runs and removed when the scanner is released
    or the app goes to the background. Still there when the app starts: the page died while it ran (iOS closes a
    page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
-const GPU_ENGINE = "7";
+const GPU_ENGINE = "8";
 // "cs-gpu-step": the WebGPU engine's current step (preparation, then frames), shown in the diagnostic after a crash
 if (store.get("cs-gpu-live", null)) {
   store.set("cs-gpu-off", GPU_ENGINE); store.set("cs-gpu-crash", store.get("cs-gpu-step", "?"));
@@ -953,6 +953,8 @@ const gpuAllowed = () => store.get("cs-gpu-off", "") !== GPU_ENGINE;
 const gpuLive = (on) => { if (on) store.set("cs-gpu-live", Date.now()); else localStorage.removeItem("cs-gpu-live"); };
 const gpuStep = (s) => store.set("cs-gpu-step", s);
 let gpuFrames = 0;
+/** While WebGPU runs: the operation about to start in the current frame, noted before it starts (diagnostic). */
+const gpuMark = (s) => { if (visualScanner?.engine === "gpu") gpuStep(`image ${gpuFrames + (s.startsWith("analyse") ? 1 : 0)} : ${s}`); };
 addEventListener("pagehide", () => gpuLive(false));
 const VISUAL_KEEP_MS = 5 * 60_000, VISUAL_MIN_FRAME_MS = 200;
 let visualFrameAt = 0;
@@ -974,7 +976,7 @@ function warmVisualScanner() {
   if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
   if (visualWarmup) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=29").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=30").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -983,7 +985,8 @@ function warmVisualScanner() {
       if (type === "visual-gpu-start") { gpuFrames = 0; gpuStep("chargement du moteur WebGPU"); }
       if (type === "visual-gpu-step") gpuStep(details.step);
       if (type === "visual-gpu") gpuStep("prêt, aucune image analysée");
-      if (type === "visual-frame" && visualScanner?.engine === "gpu" && (++gpuFrames <= 3 || gpuFrames % 10 === 0)) gpuStep(`après ${gpuFrames} image${gpuFrames > 1 ? "s" : ""} analysée${gpuFrames > 1 ? "s" : ""}`);
+      if (type === "visual-frame" && visualScanner?.engine === "gpu") gpuFrames++;
+      if (type === "visual-stage") gpuMark(details.stage);
       if (type === "visual-gpu-failed") gpuLive(false);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
     }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed(), after: getEngine() });
@@ -1082,7 +1085,9 @@ async function scanVisualCard() {
     const frozen = rec.on ? recFreeze() : null, live = cam;
     let result;
     if (frozen) cam = frozen.c;
+    gpuMark("analyse de l'image (moteur)");
     try { result = await scanner.read(cam); } finally { if (frozen && cam === frozen.c) cam = live; }
+    gpuMark("après la lecture (enregistrement, diagnostic, contour)");
     if (frozen) recSaveVisual(frozen, result);
     if (stale()) return true;
     // Réglages → Diagnostic: time of each step on this phone (corners, fingerprint, code reading)
@@ -1104,7 +1109,7 @@ async function scanVisualCard() {
       if (visual.done === result.card) { setStatus("Déjà ajoutée — présente la suivante"); return true; }
       if (result.sure && result.best >= VISUAL_GUESS_SCORE) {
         // the code has priority: the default print is only used when it stays unreadable
-        if (now - visual.since >= VISUAL_WAIT_MS && visual.tries >= 2) commitVisualGuess(result.card, scanner, scanSession);
+        if (now - visual.since >= VISUAL_WAIT_MS && visual.tries >= 2) { gpuMark("ajout avec l'édition par défaut"); commitVisualGuess(result.card, scanner, scanSession); }
         else {
           const [en, fr] = DATA.cards[result.card];
           // code still unread after 1.2 s on a card under half the picture's height (recorded sessions: cards
@@ -1129,6 +1134,7 @@ async function scanVisualCard() {
         const itemId = last.itemId;
         last.edPending--;
         const { rect, source } = result;
+        gpuMark("lecture de la mention 1re édition");
         const edition = await readEdition(rect, rect.y + rect.h * 0.75, source);
         if (!stale() && last?.itemId === itemId && edition.ed) { last.edPending = 0; markFirstEd(itemId); }
       }
@@ -1140,9 +1146,11 @@ async function scanVisualCard() {
     const match = matchAll(result.code).find((m) => m.code === result.code && DATA.prints[m.key].some((row) => row[0] === result.card));
     if (!match) return true;
     const { rect, source } = result;
+    gpuMark("code confirmé : photo et mention 1re édition");
     const shot = camMode === "photo" ? capturePhoto(rect, source) : null;
     const ed = await readEdition(rect, rect.y + rect.h * 0.75, source);
     if (stale()) return true;
+    gpuMark("ajout de la carte à la liste");
     // the code arrived after this card was added with a guessed print: the read print replaces the guess;
     // added with a read code and still in front of the camera: another reading of it is not a new card
     if (visual.done === result.card && lastAdded) {
@@ -1153,6 +1161,7 @@ async function scanVisualCard() {
     // same path as an ordinary read: duplicates merge in commit(), rarity is chosen from the candidates, photo is stored
     const it = makeItem({ ...match, cards: [result.card] }, { firstEd: ed.ed === true });
     commit(it, "scan");
+    gpuMark("après l'ajout (photo, signature, animation)");
     if (shot) attachPhoto(shot, it, lastAdded?.id, scanSession);
     scanner.accept(match.code);
     visual.done = result.card;
@@ -1180,6 +1189,7 @@ async function scanFrame() {
     if (wait > 0) await sleep(wait);
     visualFrameAt = performance.now();
     if (await scanVisualCard()) return;
+    gpuMark("lecture ordinaire (aucune carte reconnue par l'image)");
   }
   const r = guideInVideo();
   const sig = signature(r);
