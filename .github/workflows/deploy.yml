@@ -79,11 +79,16 @@ jobs:
       # que le scanner par l'image les reconnaisse aussi. Leurs illustrations sont gardées sur la branche
       # card-images (dossier art/) : téléchargées une seule fois chez YGOPRODeck. En cas d'échec, l'index de
       # base est publié tel quel.
-      - name: Index des illustrations (nouvelles cartes Yu-Gi-Oh)
+      - name: Index des illustrations (nouvelles cartes Yu-Gi-Oh et Riftbound)
         run: |
           pip install --quiet onnxruntime numpy pillow
           python tools/build_visual_index.py --data app/data/cards.json --models app/models --art imgrepo/art --thumbs imgrepo || \
-            { git checkout -- app/models; echo "Index d'illustrations non complété ce soir"; }
+            { git checkout -- app/models/index-ygo.*; echo "Index d'illustrations non complété ce soir"; }
+          # Riftbound : la base est triée par nom, une nouvelle extension décale les numéros des cartes ; l'index est
+          # remis en face de la base de ce soir et complété avec les nouvelles cartes (illustrations gardées dans rb-art/)
+          python tools/build_index_rb.py --data app/data/riftbound.json --models app/models --art imgrepo/rb-art || \
+            python tools/build_index_rb.py --data app/data/riftbound.json --models app/models --art imgrepo/rb-art --no-download || \
+            { git checkout -- app/models/index-rb.*; echo "Index d'illustrations Riftbound non complété ce soir"; }
           git -C imgrepo add -A
           if ! git -C imgrepo diff --cached --quiet; then
             git -C imgrepo commit --quiet -m "Illustrations $(date -u +%F)"
