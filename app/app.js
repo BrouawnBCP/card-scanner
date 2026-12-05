@@ -476,6 +476,7 @@ let engineP = null;
 function getEngine() {
   if (!engineP) {
     engineP = (async () => {
+      if (ocrGate) await ocrGate; // the WebGPU engine starts first (see ocrGate)
       ort.env.wasm.wasmPaths = new URL("vendor/ort/", location.href).href;
       ort.env.wasm.numThreads = 1;
       // run the neural networks in a background worker: inference used to freeze the page (buttons, menus)
@@ -947,7 +948,7 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 /* WebGPU crash guard: "cs-gpu-live" is set while the WebGPU engine runs and removed when the scanner is released
    or the app goes to the background. Still there when the app starts: the page died while it ran (iOS closes a
    page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
-const GPU_ENGINE = "11";
+const GPU_ENGINE = "12";
 // "cs-gpu-step": the WebGPU engine's current step (preparation, then frames), shown in the diagnostic after a crash
 // Test mode (diagnostic): ?gpu-test=noblur,nooutline,noocr turns parts of the app off and always tries WebGPU
 // (the crash guard is ignored), to find which part of the app makes iOS close the page while WebGPU runs.
@@ -971,10 +972,17 @@ addEventListener("pagehide", () => gpuLive(false));
 const VISUAL_KEEP_MS = 5 * 60_000, VISUAL_MIN_FRAME_MS = 200;
 let visualFrameAt = 0;
 let visualIdleTimer = null;
-function releaseVisualScanner(now = false) {
+/* The code reader's engine waits for the WebGPU engine to be ready (or to fail): loaded first, its WebAssembly
+   took the room the WebGPU engine needs on the iPhone ("RangeError: Out of memory", measured; loaded after it,
+   both work). For the same reason the WebGPU engine is kept for the page's life: once the code reader is loaded
+   it could not start again. Idle, it computes nothing (~120 MB). */
+let ocrGate = null, ocrGateOpen = null;
+const gpuPath = () => gpuAllowed() && !!navigator.gpu;
+function releaseVisualScanner(now = false, force = false) {
   const cv = $("cardOutline"); cv.getContext("2d").clearRect(0, 0, cv.width, cv.height);
   visualEngaged = false;
   clearTimeout(visualIdleTimer); visualIdleTimer = null;
+  if (!force && visualScanner && gpuPath() && visualScanner.engine !== "cpu") { visualScanner.reset?.(); return; }
   if (!now && visualScanner) { visualIdleTimer = setTimeout(() => releaseVisualScanner(true), VISUAL_KEEP_MS); return; }
   visualGeneration++;
   visualScanner?.stop();
@@ -986,8 +994,14 @@ function warmVisualScanner() {
   if (!visualOn() || document.hidden || !DATA?.prints) return;
   // kept from the last scan: reused as is
   if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
-  if (visualWarmup) return;
+  if (visualWarmup) { if (visualScanner?.engine === "gpu") gpuLive(true); return; }
   const generation = visualGeneration;
+  // WebGPU about to start and the code reader not loaded yet: it waits (see ocrGate); 30 s at most
+  if (gpuPath() && !engineP && !ocrGate) {
+    ocrGate = new Promise((open) => { ocrGateOpen = open; });
+    setTimeout(() => ocrGateOpen?.(), 30_000);
+  }
+  const openGate = () => { ocrGateOpen?.(); ocrGateOpen = null; };
   visualWarmup = import("./visual-scan.js?v=32").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     const noRead = async () => ({ lines: [], matches: [] }); // test mode "noocr": no code reading at all
@@ -1001,9 +1015,10 @@ function warmVisualScanner() {
       if (type === "visual-frame" && visualScanner?.engine === "gpu") gpuFrames++;
       if (type === "visual-stage") gpuMark(details.stage);
       if (type === "visual-gpu-failed") gpuLive(false);
+      if (type === "visual-gpu-ready" || type === "visual-gpu-failed" || type === "visual-ready" || type === "visual-error") openGate();
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, { prints: DATA.prints, cards: DATA.cards, readStrip: GPU_TEST.has("noocr") ? noRead : visualStrip, gpu: gpuAllowed(), after: getEngine() });
-  }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
+    }, { prints: DATA.prints, cards: DATA.cards, readStrip: GPU_TEST.has("noocr") ? noRead : visualStrip, gpu: gpuAllowed() });
+  }).catch((error) => { openGate(); if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
 /* Card recognised by its artwork but its code unread: the print is chosen by the "Édition si le code est
@@ -3268,7 +3283,7 @@ $("foilBtn").addEventListener("click", () => {
 $("gameMode").addEventListener("click", (e) => {
   const b = e.target.closest("[data-game]"); if (!b || b.dataset.game === game) return;
   game = b.dataset.game; settings.game = game; store.set("cs-settings", settings);
-  releaseVisualScanner(true); // the Yu-Gi-Oh visual engine never keeps running for another game
+  releaseVisualScanner(true, true); // the Yu-Gi-Oh visual engine never keeps running for another game
   if (view === "scan") warmVisualScanner(); // no-op unless the new game is Yu-Gi-Oh
   reads = []; last = null; changed = true; failStreak = 0; showHint(null);
   renderGame();
