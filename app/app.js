@@ -951,7 +951,8 @@ const GPU_ENGINE = "10";
 // "cs-gpu-step": the WebGPU engine's current step (preparation, then frames), shown in the diagnostic after a crash
 // Test mode (diagnostic): ?gpu-test=noblur,nooutline,noocr turns parts of the app off and always tries WebGPU
 // (the crash guard is ignored), to find which part of the app makes iOS close the page while WebGPU runs.
-const GPU_TEST = new Set((new URLSearchParams(location.search).get("gpu-test") || "").split(",").map((s) => s.trim()).filter(Boolean));
+// (also chosen in Réglages → "Test WebGPU", kept on the phone: the address parameter could get lost)
+const GPU_TEST = new Set((new URLSearchParams(location.search).get("gpu-test") || store.get("cs-gpu-test-choice", "")).split(",").map((s) => s.trim()).filter(Boolean));
 if (GPU_TEST.has("noblur")) document.documentElement.classList.add("gpu-noblur");
 if (store.get("cs-gpu-live", null)) {
   const at = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
@@ -1107,7 +1108,7 @@ async function scanVisualCard() {
     if (settings.debug && result.times) {
       const t = result.times, [en, fr] = result.card != null ? DATA.cards[result.card] : [];
       $("debug").hidden = false;
-      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : gpuAllowed() ? "processeur" : `processeur, WebGPU coupé après un plantage pendant : ${store.get("cs-gpu-crash", "?")}`})${GPU_TEST.size ? `\nMode test : ${[...GPU_TEST].join(", ")} · dernière fermeture : ${store.get("cs-gpu-crash", "aucune")}` : ""}\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}${(() => { const m = visualScanner?.mem; return m ? `\nMémoire du moteur : ${m.wasm} Mo${m.gpu ? ` + puce graphique ${m.gpu} Mo` : ""}` : ""; })()}`;
+      $("debugText").textContent = `${GPU_TEST.size ? `MODE TEST : ${[...GPU_TEST].join(", ")} · dernière fermeture : ${store.get("cs-gpu-crash", "aucune")}\n` : ""}Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : gpuAllowed() ? "processeur" : `processeur, WebGPU coupé après un plantage pendant : ${store.get("cs-gpu-crash", "?")}`})\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}${(() => { const m = visualScanner?.mem; return m ? `\nMémoire du moteur : ${m.wasm} Mo${m.gpu ? ` + puce graphique ${m.gpu} Mo` : ""}` : ""; })()}`;
     }
     drawCardOutline(result.handled ? result.quad : null, result.confirmed || visual.done === result.card);
     if (!result.handled) {
@@ -3165,6 +3166,8 @@ function bindSettings() {
   $("setCond").value = settings.cond; $("setLang").value = settings.lang; $("setComment").value = settings.comment; $("setEdition").value = settings.edition;
   $("setPriceTrend").checked = settings.priceTrend; $("setSound").checked = settings.sound; $("setDebug").checked = settings.debug;
   $("setGem").value = settings.gem;
+  $("setGpuTest").value = store.get("cs-gpu-test-choice", "");
+  $("setGpuTest").addEventListener("change", (e) => { store.set("cs-gpu-test-choice", e.target.value); location.reload(); });
   const save = () => {
     const gem = Math.max(0, Number(String($("setGem").value).replace(",", ".")) || 0);
     Object.assign(settings, { cond: $("setCond").value, lang: $("setLang").value, edition: $("setEdition").value, comment: $("setComment").value.trim(), priceTrend: $("setPriceTrend").checked, sound: $("setSound").checked, debug: $("setDebug").checked, gem });
