@@ -949,11 +949,18 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
    page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
 const GPU_ENGINE = "10";
 // "cs-gpu-step": the WebGPU engine's current step (preparation, then frames), shown in the diagnostic after a crash
+// Test mode (diagnostic): ?gpu-test=noblur,nooutline,noocr turns parts of the app off and always tries WebGPU
+// (the crash guard is ignored), to find which part of the app makes iOS close the page while WebGPU runs.
+const GPU_TEST = new Set((new URLSearchParams(location.search).get("gpu-test") || "").split(",").map((s) => s.trim()).filter(Boolean));
+if (GPU_TEST.has("noblur")) document.documentElement.classList.add("gpu-noblur");
 if (store.get("cs-gpu-live", null)) {
-  store.set("cs-gpu-off", GPU_ENGINE); store.set("cs-gpu-crash", store.get("cs-gpu-step", "?"));
+  const at = new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  store.set("cs-gpu-off", GPU_ENGINE);
+  store.set("cs-gpu-crash", `${store.get("cs-gpu-step", "?")} (vu à ${at}${store.get("cs-gpu-test", "") ? `, test : ${store.get("cs-gpu-test", "")}` : ""})`);
   localStorage.removeItem("cs-gpu-live");
 }
-const gpuAllowed = () => store.get("cs-gpu-off", "") !== GPU_ENGINE;
+store.set("cs-gpu-test", [...GPU_TEST].join(","));
+const gpuAllowed = () => GPU_TEST.size > 0 || store.get("cs-gpu-off", "") !== GPU_ENGINE;
 const gpuLive = (on) => { if (on) store.set("cs-gpu-live", Date.now()); else localStorage.removeItem("cs-gpu-live"); };
 const gpuStep = (s) => store.set("cs-gpu-step", s);
 let gpuFrames = 0;
@@ -982,7 +989,8 @@ function warmVisualScanner() {
   const generation = visualGeneration;
   visualWarmup = import("./visual-scan.js?v=31").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
-    visualScanner = createVisualScanner(readCodeArea, (type, details) => {
+    const noRead = async () => ({ lines: [], matches: [] }); // test mode "noocr": no code reading at all
+    visualScanner = createVisualScanner(GPU_TEST.has("noocr") ? noRead : readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
       // marked from the start of its preparation: that is when the page used to close
       if ((type === "visual-gpu-start" || type === "visual-gpu") && generation === visualGeneration) gpuLive(true);
@@ -993,7 +1001,7 @@ function warmVisualScanner() {
       if (type === "visual-stage") gpuMark(details.stage);
       if (type === "visual-gpu-failed") gpuLive(false);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed(), after: getEngine() });
+    }, { prints: DATA.prints, cards: DATA.cards, readStrip: GPU_TEST.has("noocr") ? noRead : visualStrip, gpu: gpuAllowed(), after: getEngine() });
   }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
@@ -1059,6 +1067,7 @@ function askVisualCard(cands) {
 }
 /** Outline of the card found by the artwork scanner, drawn over the video (green once added or confirmed). */
 function drawCardOutline(quad, done) {
+  if (GPU_TEST.has("nooutline")) return;
   const cv = $("cardOutline"), st = $("stage").getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(st.width * dpr) || cv.height !== Math.round(st.height * dpr)) { cv.width = Math.round(st.width * dpr); cv.height = Math.round(st.height * dpr); }
   const g = cv.getContext("2d");
@@ -1098,7 +1107,7 @@ async function scanVisualCard() {
     if (settings.debug && result.times) {
       const t = result.times, [en, fr] = result.card != null ? DATA.cards[result.card] : [];
       $("debug").hidden = false;
-      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : gpuAllowed() ? "processeur" : `processeur, WebGPU coupé après un plantage pendant : ${store.get("cs-gpu-crash", "?")}`})\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}${(() => { const m = visualScanner?.mem; return m ? `\nMémoire du moteur : ${m.wasm} Mo${m.gpu ? ` + puce graphique ${m.gpu} Mo` : ""}` : ""; })()}`;
+      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : gpuAllowed() ? "processeur" : `processeur, WebGPU coupé après un plantage pendant : ${store.get("cs-gpu-crash", "?")}`})${GPU_TEST.size ? `\nMode test : ${[...GPU_TEST].join(", ")} · dernière fermeture : ${store.get("cs-gpu-crash", "aucune")}` : ""}\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}${(() => { const m = visualScanner?.mem; return m ? `\nMémoire du moteur : ${m.wasm} Mo${m.gpu ? ` + puce graphique ${m.gpu} Mo` : ""}` : ""; })()}`;
     }
     drawCardOutline(result.handled ? result.quad : null, result.confirmed || visual.done === result.card);
     if (!result.handled) {
@@ -1193,6 +1202,7 @@ async function scanFrame() {
     if (wait > 0) await sleep(wait);
     visualFrameAt = performance.now();
     if (await scanVisualCard()) return;
+    if (GPU_TEST.has("noocr")) { setStatus("Mode test : lecture du code désactivée"); return; }
     gpuMark("lecture ordinaire (aucune carte reconnue par l'image)");
   }
   const r = guideInVideo();
