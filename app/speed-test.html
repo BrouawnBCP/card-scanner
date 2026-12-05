@@ -212,7 +212,7 @@ if (MODE === "worker") {
           r.quad.forEach(([x, y], i) => i ? ctx.lineTo(x * W, y * H) : ctx.moveTo(x * W, y * H)); ctx.closePath(); ctx.stroke();
           ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(0, 0, W, W / (ocr ? 7 : 12));
           ctx.fillStyle = "#fff"; ctx.font = `${W / 24}px system-ui`;
-          ctx.fillText(`worker : ${median(times).toFixed(0)} ms · score ${r.top[0].score.toFixed(2)} · ${n} images`, W / 40, W / 16);
+          ctx.fillText(`worker : ${median(times).toFixed(0)} ms · ${n} images · mém ${r.memMB ?? "?"} + puce ${r.gpuMB ?? "?"} Mo`, W / 40, W / 16);
           if (ocr) ctx.fillText(`code : ${otimes.length ? median(otimes).toFixed(0) : "—"} ms · ${text.slice(0, 40) || "—"}`, W / 40, W / 8.5);
           await new Promise((res) => setTimeout(res, 150));
         }
