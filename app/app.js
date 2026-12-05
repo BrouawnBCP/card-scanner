@@ -1024,7 +1024,7 @@ function warmVisualScanner() {
     setTimeout(() => ocrGateOpen?.(), 30_000);
   }
   const openGate = () => { ocrGateOpen?.(); ocrGateOpen = null; };
-  visualWarmup = import("./visual-scan.js?v=37").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=38").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -1037,7 +1037,7 @@ function warmVisualScanner() {
       if (type === "visual-gpu-ready" || type === "visual-gpu-failed" || type === "visual-ready" || type === "visual-error") openGate();
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
     }, game === "rb" ? { game: "rb", prints: RB.prints, cards: RB.cards, gpu: gpuAllowed(), minScore: RB_MIN_SCORE }
-      : { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed() });
+      : { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed(), minScore: YGO_MIN_SCORE });
   }).catch((error) => { openGate(); if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
@@ -1093,6 +1093,9 @@ function commitVisualGuess(card, scanner, scanSession) {
 // Riftbound recording (iPhone, 2026-12-05): real cards scored 0.71–0.96, the background without a card 0.45–0.56
 // (and once "sure" at 0.53: a card added from the table). Below 0.65: no card (no outline, the code reading runs).
 const RB_MIN_SCORE = 0.65;
+// Yu-Gi-Oh (5 iPhone recordings): background 0.38–0.51, cards 0.46–0.93 (the low ones only while the card comes in or
+// goes out). 0.45 drops 70 % of the background frames and no recognised card; the code reading still confirms each add.
+const YGO_MIN_SCORE = 0.45;
 const rbKeyOf = new Map(); // card index -> its print key ("UNL-131")
 function rbKey(card) {
   if (!rbKeyOf.size) for (const [k, rows] of Object.entries(RB.prints)) for (const r of rows) if (!rbKeyOf.has(r[0])) rbKeyOf.set(r[0], k);
