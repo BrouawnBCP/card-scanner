@@ -969,7 +969,8 @@ function showHint(kind) {
   const choice = new URLSearchParams(location.search).get("scan");
   if (choice === "reference" || choice === "visuel") { settings.visualScan = choice === "visuel"; store.set("cs-settings", settings); }
 }
-const visualOn = () => settings.visualScan !== false && game === "ygo";
+// artwork scanner: Yu-Gi-Oh (artwork, then the set code) and Riftbound (artwork alone, code reading as fallback)
+const visualOn = () => settings.visualScan !== false && (game === "ygo" || game === "rb");
 let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, visualMisses = 0;
 
 // After a scan the engine is kept a few minutes (idle: no frame, no work), so coming back to the Scanner does
@@ -1012,7 +1013,7 @@ function releaseVisualScanner(now = false, force = false) {
 }
 
 function warmVisualScanner() {
-  if (!visualOn() || document.hidden || !DATA?.prints) return;
+  if (!visualOn() || document.hidden || !DATA?.prints || (game === "rb" && !RB)) return;
   // kept from the last scan: reused as is
   if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
   if (visualWarmup) { if (visualScanner?.engine === "gpu") gpuLive(true); return; }
@@ -1023,7 +1024,7 @@ function warmVisualScanner() {
     setTimeout(() => ocrGateOpen?.(), 30_000);
   }
   const openGate = () => { ocrGateOpen?.(); ocrGateOpen = null; };
-  visualWarmup = import("./visual-scan.js?v=35").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=36").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -1035,7 +1036,8 @@ function warmVisualScanner() {
       if (type === "visual-gpu-failed") gpuLive(false);
       if (type === "visual-gpu-ready" || type === "visual-gpu-failed" || type === "visual-ready" || type === "visual-error") openGate();
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed() });
+    }, game === "rb" ? { game: "rb", prints: RB.prints, cards: RB.cards, gpu: gpuAllowed() }
+      : { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed() });
   }).catch((error) => { openGate(); if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
@@ -1083,6 +1085,74 @@ function commitVisualGuess(card, scanner, scanSession) {
   celebrate(it);
   setStatus(`Ajoutée : <span class="code">${esc(match.code)}</span> ${esc(it.nameFR)} · édition à vérifier${addedPrice(it)}`);
   return true;
+}
+/* Riftbound by its artwork alone (its code matters less there, and reading it costs ~2× the time per frame):
+   the card is added once recognised "sure" on two frames in a row. Reprints sharing the artwork (same name)
+   take the print of the "Édition" setting, marked "Éd ?". Unsure, card too tilted (corners lost) or not in the
+   index: false, and the ordinary code reading runs as before. */
+const rbKeyOf = new Map(); // card index -> its print key ("UNL-131")
+function rbKey(card) {
+  if (!rbKeyOf.size) for (const [k, rows] of Object.entries(RB.prints)) for (const r of rows) if (!rbKeyOf.has(r[0])) rbKeyOf.set(r[0], k);
+  return rbKeyOf.get(card);
+}
+function rbPrintOf(cards) {
+  const cheapest = settings.edition === "cheapest";
+  let best = null;
+  for (const c of cards) {
+    const key = rbKey(c), row = key && RB.prints[key].find((r) => r[0] === c); if (!row) continue;
+    const id = Number(Array.isArray(row[3]) ? Math.max(...row[3]) : row[3]) || 0, price = cmPrice(row[3])?.lo ?? Infinity;
+    if (!best || (cheapest ? price < best.price : id > best.id)) best = { card: c, id, price };
+  }
+  return best?.card ?? cards[0];
+}
+async function scanVisualRb() {
+  const token = loopToken, scanSession = current, generation = visualGeneration;
+  const stale = () => !scanning || token !== loopToken || scanSession !== current || generation !== visualGeneration;
+  try {
+    warmVisualScanner();
+    const scanner = visualScanner;
+    if (!scanner || !RB) return false;
+    const frozen = rec.on ? recFreeze() : null, live = cam;
+    let result;
+    if (frozen) cam = frozen.c;
+    try { result = await scanner.read(cam); } finally { if (frozen && cam === frozen.c) cam = live; }
+    if (frozen) recSaveVisual(frozen, result);
+    if (stale()) return true;
+    if (settings.debug && result.times) {
+      const t = result.times, m = visualScanner?.mem;
+      $("debug").hidden = false;
+      $("debugText").textContent = `${m ? `Mémoire du moteur : ${m.wasm} Mo${m.gpu ? ` + puce graphique ${m.gpu} Mo` : ""}\n` : ""}Image : ${RB.cards[result.card]?.[0] || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : "processeur"}) · image seule`;
+    }
+    drawCardOutline(result.handled ? result.quad : null, visual.done === result.card);
+    if (!result.handled) {
+      if (result.released) { visual.done = null; visual.card = null; }
+      return false;
+    }
+    if (result.card !== visual.card) { visual.card = result.card; visual.since = performance.now(); visual.tries = 0; }
+    if (!result.sure) return false; // unsure: the code reading decides
+    visual.tries++;
+    const name = RB.cards[result.card][0];
+    if (visual.done === result.card) { setStatus("Déjà ajoutée — présente la suivante"); return true; }
+    if (visual.tries < 2) { setStatus(`${esc(name)} — reconnaissance…`); return true; }
+    const same = (result.top || []).filter((t) => RB.cards[t.card]?.[0] === name && t.score >= result.best - 0.03).map((t) => t.card);
+    const guess = same.length > 1, card = guess ? rbPrintOf(same) : result.card;
+    const key = rbKey(card);
+    if (!key) return false;
+    const it = makeItem({ key, code: key, region: "", game: "rb" }, guess ? { edGuess: true } : {});
+    const shot = camMode === "photo" ? capturePhoto(result.rect, result.source) : null;
+    commit(it, "scan");
+    if (shot) attachPhoto(shot, it, lastAdded?.id, scanSession);
+    visual.done = result.card;
+    last = { sig: signature(guideInVideo()), key, code: key, itemId: lastAdded?.id, edPending: 0 };
+    changed = false; changedHits = 0; reads = []; sawEmpty = false;
+    celebrate(it);
+    setStatus(`Ajoutée : <span class="code">${esc(key)}</span> ${esc(it.nameFR)}${guess ? " · édition à vérifier" : ""}${addedPrice(it)}`);
+    return true;
+  } catch (error) {
+    console.warn("Scanner visuel Riftbound indisponible", error);
+    if (token === loopToken && generation === visualGeneration) { visualScanner?.stop(); visualScanner = null; }
+    return !scanning || token !== loopToken;
+  }
 }
 /** Artwork unsure between a few cards: a compact strip under the status (it never covers the buttons). */
 function askVisualCard(cands) {
@@ -1228,7 +1298,7 @@ async function scanFrame() {
     const wait = visualFrameAt + VISUAL_MIN_FRAME_MS - performance.now();
     if (wait > 0) await sleep(wait);
     visualFrameAt = performance.now();
-    if (await scanVisualCard()) return;
+    if (await (game === "rb" ? scanVisualRb() : scanVisualCard())) return;
   }
   const r = guideInVideo();
   const sig = signature(r);
@@ -1576,7 +1646,7 @@ function recSaveVisual(fr, result) {
     const w = Math.min(W - x, rnd(r.w + 2 * mx)), h = Math.min(H - y, rnd(r.h + 2 * my));
     if (w > 8 && h > 8) { crop = document.createElement("canvas"); crop.width = w; crop.height = h; crop.getContext("2d").drawImage(fr.c, x, y, w, h, 0, 0, w, h); crop.pos = [x, y]; }
   }
-  const names = (ids) => (ids || []).map((c) => DATA.cards[c]?.[0]);
+  const names = (ids) => (ids || []).map((c) => (dataFor(game) || DATA).cards[c]?.[0]); // the scanned game's cards
   const meta = {
     i: ++rec.n, kind: "visual", at: rnd(fr.t - rec.t0), ms: rnd(performance.now() - fr.t), game, video: [W, H],
     handled: !!result.handled, card: names([result.card])[0] ?? null, candidates: names(result.candidates), best: result.best != null ? +result.best.toFixed(3) : null,

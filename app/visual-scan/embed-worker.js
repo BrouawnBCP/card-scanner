@@ -76,7 +76,8 @@ async function runModel(sess, which, buf, dims) {
   return res;
 }
 
-const ART = [0.12, 0.185, 0.76, 0.52];            // artwork box inside a Yu-Gi-Oh card (fractions)
+// artwork box inside the card (fractions): Yu-Gi-Oh by default, other games give theirs in their index file
+let ART = [0.12, 0.185, 0.76, 0.52];
 const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
 const POSE = 640, EMB = 224, TOP = 10;
 let pose, embed, index, ids, dim, quad = null, lastTop = 0, sinceDetect = 0;
@@ -90,10 +91,11 @@ function half(u) {                                // float16 -> float32
 
 // Bump when a model or the index is rebuilt (the service worker keeps them by URL).
 const V = "?v=1";
-async function init(base) {
+async function init(base, game = "ygo") {
   // the index is completed each night with the new cards: its small description (ids + hash) is always asked
   // to the server, the 7 MB index itself is kept by the phone until its hash changes
-  const metaP = fetch(base + "models/index-ygo.json", { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); });
+  // one index per game (index-ygo, index-rb…), same embedding model
+  const metaP = fetch(base + `models/index-${game}.json`, { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error(`index-${game}.json`); return r.json(); });
   const create = (f) => ort.InferenceSession.create(base + "models/" + f + V, { ...SESSION, executionProviders: epOf(f) });
   // WebGPU creates one session at a time ("another WebGPU EP inference session is being created");
   // each step is told to the page: if the page is closed, the diagnostic says during which one
@@ -104,9 +106,10 @@ async function init(base) {
   const [[p, e], meta, bin] = await Promise.all([
     models,
     metaP,
-    metaP.then((m) => fetch(base + "models/index-ygo.bin?h=" + (m.hash || V.slice(3)))).then((r) => { if (!r.ok) throw new Error("index-ygo.bin"); return r.arrayBuffer(); }),
+    metaP.then((m) => fetch(base + `models/index-${game}.bin?h=` + (m.hash || V.slice(3)))).then((r) => { if (!r.ok) throw new Error(`index-${game}.bin`); return r.arrayBuffer(); }),
   ]);
   pose = p; embed = e; ids = meta.ids; dim = meta.dim;
+  if (Array.isArray(meta.art) && meta.art.length === 4) ART = meta.art;
   step("index des cartes");
   const raw = new Uint16Array(bin), table = new Float32Array(65536);
   for (let i = 0; i < 65536; i++) table[i] = half(i);
@@ -244,7 +247,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "init") {
       baseUrl = data.base;
-      await init(data.base);
+      await init(data.base, data.game);
       self.postMessage({ type: "ready", memMB: memMB(), gpuMB: gpuMB(), opt: [...OPT].join(","), build: GPU ? (JSPI ? "jspi" : "asyncify") : "wasm" });
       return;
     }

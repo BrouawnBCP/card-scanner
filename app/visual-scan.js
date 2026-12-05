@@ -13,12 +13,12 @@ let keysOfCard = null;    // card index -> its set-code keys (built once from th
 const CONFUSED = new Set(["O0", "Q0", "D0", "U0", "I1", "L1", "J1", "T7", "Z2", "S5", "B8", "G6", "A4", "EF", "IL", "OQ", "OD", "CG"].flatMap((p) => [p, p[1] + p[0]]));
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
-export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true, after = null, stripOf3 = 1 } = {}) {
+export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true, after = null, stripOf3 = 1, game = "ygo", readCode = game === "ygo" } = {}) {
   // One engine at a time: where the browser has WebGPU, the graphics chip one (iPhone 16e: ready in ~4 s, then
   // ~0.1 s a frame), started once `after` (the app's code reader) is loaded; the ordinary one only if WebGPU fails.
   // Both at once, with the camera and the code reader loading too, used too much memory: iOS closed the page.
   // Until an engine is ready the app reads codes its usual way.
-  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=10${gpu ? "&gpu=1" : ""}`, import.meta.url);
+  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=11${gpu ? "&gpu=1" : ""}`, import.meta.url);
   let worker = null, usingGpu = false, lastMem = null;
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
@@ -26,7 +26,9 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   const context = native.getContext("2d", { willReadFrequently: true });
   const smallContext = small.getContext("2d", { willReadFrequently: true });
   const cardOfId = new Map();
-  cards?.forEach((c, i) => { if (c[2]) cardOfId.set(c[2], i); });
+  // Yu-Gi-Oh index ids = YGOPRODeck card ids; other games: the card's index in their data
+  if (game === "ygo") cards?.forEach((c, i) => { if (c[2]) cardOfId.set(c[2], i); });
+  else cards?.forEach((c, i) => cardOfId.set(i, i));
   let pending, stopped = false, identity, frame = 0, attempt = 0, lastCode = null, absentSince = null;
 
   function stop(reason) {
@@ -74,7 +76,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       onFail = (reason) => { record("visual-gpu-failed", { reason }); const w = worker; worker = null; w?.terminate(); pending?.(null); };
       record("visual-gpu-start");
       worker = new Worker(workerUrl(true)); listen(worker);
-      const ready = await request({ type: "init", base }, [], 60_000);
+      const ready = await request({ type: "init", base, game }, [], 60_000);
       if (stopped) return;
       if (ready) {
         onFail = stop; usingGpu = true; initialized = true;
@@ -84,7 +86,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
     }
     onFail = stop;
     worker = new Worker(workerUrl(false)); listen(worker);
-    const ready = await request({ type: "init", base });
+    const ready = await request({ type: "init", base, game });
     if (ready && !stopped) { initialized = true; record("visual-ready"); } else stop();
   })().catch((error) => stop(String(error)));
 
@@ -162,7 +164,10 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       if (!result) return { handled: false };
       lastMem = { wasm: result.memMB, gpu: result.gpuMB };
       const top = result.top.map((t) => ({ card: cardOfId.get(t.id), score: t.score })).filter((t) => t.card !== undefined);
-      const best = top[0]?.score ?? 0, sure = top.length > 1 && best - top[1].score >= SURE_GAP;
+      // "sure": ahead of the first candidate with another name (reprints of the same artwork share a name and
+      // score alike: that is the print to choose, not doubt about the card)
+      const best = top[0]?.score ?? 0, other = top.find((t) => cards?.[t.card]?.[0] !== cards?.[top[0]?.card]?.[0]);
+      const sure = top.length > 1 && best - (other ? other.score : 0) >= SURE_GAP;
       record("visual-frame", { best: +best.toFixed(3), sure, posed: result.posed, poseMs: result.poseMs, embedMs: result.embedMs });
       // the corners must outline something card-shaped and big enough: on an empty table the detector still
       // returns a shape, and a plain artwork can then look similar
@@ -187,8 +192,9 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       if (w <= 0 || h <= 0) return { handled: false };
       // a weak match is most often the background between two cards (scores 0.39–0.50 on recorded sessions,
       // real cards ≥ 0.6 when held close): no code reading there, the next card is looked for sooner
-      if (best < CODE_MIN_SCORE) {
-        return { handled: true, confirmed: null, code: null, card: candidates[0], candidates, sure: false, best, source: video,
+      // artwork only (games whose code matters less): the card is the answer, no code reading
+      if (best < CODE_MIN_SCORE || !readCode) {
+        return { top: top.slice(0, 5), handled: true, confirmed: null, code: null, card: candidates[0], candidates, sure: sure && best >= CODE_MIN_SCORE, best, source: video,
           rect: { x, y, w, h }, quad: points, times: { pose: result.poseMs, embed: result.embedMs, ocr: 0, total: Math.round(performance.now() - atMs) } };
       }
       const area = codeArea(points, video);
