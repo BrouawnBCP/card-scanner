@@ -42,8 +42,13 @@ const EP = GPU ? ["webgpu"] : ["wasm"];
 //   capture gpuio + "graph capture": the run is recorded once and replayed without new allocations
 //   basic   lighter model optimisation when the session is created
 //   noarena no pre-reserved memory pool
+//   posecpu the corner model on the processor, only the fingerprint model on the graphics chip
+//   embedcpu the fingerprint model on the processor, only the corner model on the graphics chip
 const OPT = new Set((new URLSearchParams(self.location.search).get("opt") || "").split(",").filter(Boolean));
-const CAPTURE = GPU && OPT.has("capture"), GPU_IO = GPU && (CAPTURE || OPT.has("gpuio"));
+const SPLIT = OPT.has("posecpu") || OPT.has("embedcpu");
+const CAPTURE = GPU && !SPLIT && OPT.has("capture"), GPU_IO = GPU && !SPLIT && (CAPTURE || OPT.has("gpuio"));
+/** Engine of one model: the processor for the one moved off the graphics chip by posecpu / embedcpu. */
+const epOf = (f) => (OPT.has("posecpu") && f.startsWith("card-pose")) || (OPT.has("embedcpu") && f.startsWith("card-embed")) ? ["wasm"] : EP;
 const SESSION = {
   executionProviders: EP,
   ...(OPT.has("basic") ? { graphOptimizationLevel: "basic" } : {}),
@@ -84,7 +89,7 @@ async function init(base) {
   // the index is completed each night with the new cards: its small description (ids + hash) is always asked
   // to the server, the 7 MB index itself is kept by the phone until its hash changes
   const metaP = fetch(base + "models/index-ygo.json", { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); });
-  const create = (f) => ort.InferenceSession.create(base + "models/" + f + V, SESSION);
+  const create = (f) => ort.InferenceSession.create(base + "models/" + f + V, { ...SESSION, executionProviders: epOf(f) });
   // WebGPU creates one session at a time ("another WebGPU EP inference session is being created");
   // each step is told to the page: if the page is closed, the diagnostic says during which one
   const step = (s) => { if (GPU) self.postMessage({ type: "step", step: s }); };
