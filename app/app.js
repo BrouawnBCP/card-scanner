@@ -940,7 +940,15 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 
 // After a scan the engine is kept a few minutes (idle: no frame, no work), so coming back to the Scanner does
 // not prepare WebGPU again (~7 s); app in the background or another game: released at once.
-const VISUAL_KEEP_MS = 5 * 60_000, VISUAL_MIN_FRAME_MS = 140;
+/* WebGPU crash guard: "cs-gpu-live" is set while the WebGPU engine runs and removed when the scanner is released
+   or the app goes to the background. Still there when the app starts: the page died while it ran (iOS closes a
+   page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
+const GPU_ENGINE = "5";
+if (store.get("cs-gpu-live", null)) { store.set("cs-gpu-off", GPU_ENGINE); localStorage.removeItem("cs-gpu-live"); }
+const gpuAllowed = () => store.get("cs-gpu-off", "") !== GPU_ENGINE;
+const gpuLive = (on) => { if (on) store.set("cs-gpu-live", Date.now()); else localStorage.removeItem("cs-gpu-live"); };
+addEventListener("pagehide", () => gpuLive(false));
+const VISUAL_KEEP_MS = 5 * 60_000, VISUAL_MIN_FRAME_MS = 200;
 let visualFrameAt = 0;
 let visualIdleTimer = null;
 function releaseVisualScanner(now = false) {
@@ -951,6 +959,7 @@ function releaseVisualScanner(now = false) {
   visualGeneration++;
   visualScanner?.stop();
   visualScanner = visualWarmup = null;
+  gpuLive(false);
 }
 
 function warmVisualScanner() {
@@ -959,12 +968,13 @@ function warmVisualScanner() {
   if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
   if (visualWarmup) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=26").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=27").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
+      if (type === "visual-gpu" && generation === visualGeneration) gpuLive(true);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip });
+    }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed() });
   }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 
@@ -1067,7 +1077,7 @@ async function scanVisualCard() {
     if (settings.debug && result.times) {
       const t = result.times, [en, fr] = result.card != null ? DATA.cards[result.card] : [];
       $("debug").hidden = false;
-      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : "processeur"})\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
+      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : gpuAllowed() ? "processeur" : "processeur, WebGPU coupé après un plantage"})\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
     }
     drawCardOutline(result.handled ? result.quad : null, result.confirmed || visual.done === result.card);
     if (!result.handled) {
@@ -3177,6 +3187,7 @@ function updateHomeSync(state) {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && (scanning || stream)) stopCamera(true); // app in the background: release the camera
+  if (document.hidden) gpuLive(false);
   if (document.hidden && visualWarmup) releaseVisualScanner(true);
   else if (!document.hidden && wantScan && !scanning && !$("view-scan").hidden) startCamera();
   else if (!document.hidden && view === "scan") warmVisualScanner();

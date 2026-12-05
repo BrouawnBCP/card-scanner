@@ -13,11 +13,11 @@ let keysOfCard = null;    // card index -> its set-code keys (built once from th
 const CONFUSED = new Set(["O0", "Q0", "D0", "U0", "I1", "L1", "J1", "T7", "Z2", "S5", "B8", "G6", "A4", "EF", "IL", "OQ", "OD", "CG"].flatMap((p) => [p, p[1] + p[0]]));
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
-export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip } = {}) {
+export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true } = {}) {
   // two engines: the ordinary one (ready in ~2 s, used at once) and, where the browser has WebGPU, the graphics
   // chip one, prepared in the background (~7 s on an iPhone 16e) and swapped in between two frames once ready.
   // If WebGPU fails, the ordinary engine simply stays.
-  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=4${gpu ? "&gpu=1" : ""}`, import.meta.url);
+  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=5${gpu ? "&gpu=1" : ""}`, import.meta.url);
   let worker = new Worker(workerUrl(false)), gpuWorker = null, gpuReady = false, usingGpu = false;
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
@@ -44,7 +44,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   }
   listen(worker);
 
-  if (typeof navigator !== "undefined" && navigator.gpu) {
+  if (gpu && typeof navigator !== "undefined" && navigator.gpu) {
     const g = new Worker(workerUrl(true));
     gpuWorker = g;
     const t0 = performance.now();

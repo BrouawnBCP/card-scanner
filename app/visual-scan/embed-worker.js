@@ -44,8 +44,8 @@ async function init(base) {
   for (let i = 0; i < raw.length; i++) index[i] = table[raw[i]];
   if (GPU) {
     // the first run on the graphics chip prepares everything (seconds): done here, before any real frame
-    await pose.run({ image: new ort.Tensor("float32", new Float32Array(3 * POSE * POSE), [1, 3, POSE, POSE]) });
-    await embed.run({ image: new ort.Tensor("float32", new Float32Array(3 * EMB * EMB), [1, 3, EMB, EMB]) });
+    await pose.run({ image: new ort.Tensor("float32", poseBuf, [1, 3, POSE, POSE]) });
+    await embed.run({ image: new ort.Tensor("float32", embBuf, [1, 3, EMB, EMB]) });
   }
 }
 
@@ -83,8 +83,12 @@ function order(pts) {
   return p;
 }
 
+// input buffers made once and reused: a new 5 MB array per frame filled the iPhone's memory faster than it was
+// freed once frames came 5 times faster (WebGPU), and iOS closed the page
+const poseBuf = new Float32Array(3 * POSE * POSE), embBuf = new Float32Array(3 * EMB * EMB), tmp = new Float32Array(3);
+
 async function detect(px, W, H) {
-  const n = POSE * POSE, f = new Float32Array(3 * n), tmp = new Float32Array(3);
+  const n = POSE * POSE, f = poseBuf;
   for (let y = 0; y < POSE; y++) for (let x = 0; x < POSE; x++) {   // stretched to 640 x 640, values 0..1
     sample(px, W, H, (x + 0.5) * W / POSE - 0.5, (y + 0.5) * H / POSE - 0.5, tmp, 0);
     const i = y * POSE + x; f[i] = tmp[0] / 255; f[n + i] = tmp[1] / 255; f[2 * n + i] = tmp[2] / 255;
@@ -102,7 +106,7 @@ async function detect(px, W, H) {
 }
 
 async function fingerprint(px, W, H, q) {
-  const Hm = squareToQuad(q), n = EMB * EMB, f = new Float32Array(3 * n), tmp = new Float32Array(3);
+  const Hm = squareToQuad(q), n = EMB * EMB, f = embBuf;
   for (let y = 0; y < EMB; y++) for (let x = 0; x < EMB; x++) {
     const [sx, sy] = mapUV(Hm, ART[0] + ART[2] * (x + 0.5) / EMB, ART[1] + ART[3] * (y + 0.5) / EMB);
     sample(px, W, H, sx, sy, tmp, 0);
