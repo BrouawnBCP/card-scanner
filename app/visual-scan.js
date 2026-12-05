@@ -18,7 +18,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   // ~0.1 s a frame), started once `after` (the app's code reader) is loaded; the ordinary one only if WebGPU fails.
   // Both at once, with the camera and the code reader loading too, used too much memory: iOS closed the page.
   // Until an engine is ready the app reads codes its usual way.
-  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=9${gpu ? "&gpu=1" : ""}`, import.meta.url);
+  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=10${gpu ? "&gpu=1" : ""}`, import.meta.url);
   let worker = null, usingGpu = false, lastMem = null;
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
@@ -47,7 +47,15 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
     w.onerror = (event) => onFail(event.message || "Erreur du worker");
   }
 
+  // one request at a time (frames and the code reader share the worker): they wait in line
+  let line = Promise.resolve();
   function request(data, transfer = [], ms = 20_000) {
+    const run = () => send(data, transfer, ms);
+    const p = line.then(run, run);
+    line = p.catch(() => {});
+    return p;
+  }
+  function send(data, transfer, ms) {
     if (stopped || !worker) return Promise.resolve(null);
     return new Promise((resolve) => {
       const timeout = setTimeout(() => onFail(`Délai dépassé : ${data.type}`), ms);
@@ -126,6 +134,14 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
     accept(code) { lastCode = code; },
     /** Back on the scanner after a pause (the engine is kept a few minutes): start from a clean state. */
     reset() { lastCode = null; identity = undefined; absentSince = null; evidence.reset(); },
+    /** The app's code reader run by this engine (WebGPU only): model "det" (text finder) or "rec" (line reader),
+        float input `data` of shape `dims` (given away); { data, dims } of its output. Throws when it cannot. */
+    async ocr(model, data, dims) {
+      if (!usingGpu || stopped) throw new Error("moteur WebGPU indisponible");
+      const r = await request({ type: "ocr", model, data, dims }, [data.buffer]);
+      if (!r || r.type !== "ocr") throw new Error(r?.message || "lecture impossible");
+      return r;
+    },
     /** Memory held by the engine (MB): its WebAssembly memory and, with WebGPU, the graphics chip buffers. */
     get mem() { return lastMem; },
     /** Engine in use, for the diagnostic display: "gpu", "cpu" or "" (not ready). */

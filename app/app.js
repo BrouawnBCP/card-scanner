@@ -472,11 +472,41 @@ function matchManual(raw) {
 }
 
 /* ================= OCR (PaddleOCR via ONNX Runtime, on the phone) ================= */
-let engineP = null;
+let engineP = null, ownEngineP = null, keysP = null;
+const loadKeys = () => keysP ??= fetch("vendor/paddle/keys.txt").then((r) => r.text()).then((t) => {
+  const keys = t.split(/\r?\n/); if (keys.at(-1) === "") keys.pop(); keys.push(" "); return keys;
+}).catch((e) => { keysP = null; throw e; });
+/* The code reader's models. With the WebGPU artwork engine running, they run inside it (text finder on the
+   graphics chip: iPhone 115 → 76 ms; lines on the processor) and the app's own ONNX Runtime is not loaded at all;
+   otherwise (other games, no WebGPU) or after any error there: the app's own engine (ownEngine). Same interface
+   either way: { det, rec, keys }, det/rec answering run(feeds) like ONNX Runtime sessions. */
 function getEngine() {
   if (!engineP) {
     engineP = (async () => {
       if (ocrGate) await ocrGate; // the WebGPU engine starts first (see ocrGate)
+      if (visualScanner?.engine !== "gpu" || !visualScanner.ocr) return ownEngine();
+      const viaGpu = (model) => ({
+        inputNames: ["x"], outputNames: ["y"],
+        async run(feeds) {
+          const t = feeds.x;
+          if (visualScanner?.engine === "gpu") {
+            try { return { y: await visualScanner.ocr(model, new Float32Array(t.data), t.dims) }; }
+            catch (e) { console.warn("Lecteur de code sur WebGPU indisponible, moteur habituel", e); }
+          }
+          const own = (await ownEngine())[model];
+          const out = await own.run({ [own.inputNames[0]]: new ort.Tensor("float32", t.data, t.dims) });
+          return { y: out[own.outputNames[0]] };
+        },
+      });
+      return { det: viaGpu("det"), rec: viaGpu("rec"), keys: await loadKeys() };
+    })().catch((e) => { engineP = null; throw e; });
+  }
+  return engineP;
+}
+/** The app's own ONNX Runtime (vendor/ort) running the code reader on the processor. */
+function ownEngine() {
+  if (!ownEngineP) {
+    ownEngineP = (async () => {
       ort.env.wasm.wasmPaths = new URL("vendor/ort/", location.href).href;
       ort.env.wasm.numThreads = 1;
       // run the neural networks in a background worker: inference used to freeze the page (buttons, menus)
@@ -485,16 +515,15 @@ function getEngine() {
       const load = () => Promise.all([
         ort.InferenceSession.create("vendor/paddle/det.onnx", opt),
         ort.InferenceSession.create("vendor/paddle/rec.onnx", opt),
-        fetch("vendor/paddle/keys.txt").then((r) => r.text()),
+        loadKeys(),
       ]);
-      let det, rec, keysTxt;
-      try { [det, rec, keysTxt] = await load(); }
-      catch (e) { console.warn("worker OCR indisponible, retour au thread principal", e); ort.env.wasm.proxy = false; [det, rec, keysTxt] = await load(); }
-      const keys = keysTxt.split(/\r?\n/); if (keys.at(-1) === "") keys.pop(); keys.push(" ");
+      let det, rec, keys;
+      try { [det, rec, keys] = await load(); }
+      catch (e) { console.warn("worker OCR indisponible, retour au thread principal", e); ort.env.wasm.proxy = false; [det, rec, keys] = await load(); }
       return { det, rec, keys };
-    })().catch((e) => { engineP = null; throw e; });
+    })().catch((e) => { ownEngineP = null; throw e; });
   }
-  return engineP;
+  return ownEngineP;
 }
 /** Copy a region of an image/video into a canvas, scaled so its longest side is at most `max`. */
 function grab(src, x, y, w, h, max = 960) {
@@ -994,7 +1023,7 @@ function warmVisualScanner() {
     setTimeout(() => ocrGateOpen?.(), 30_000);
   }
   const openGate = () => { ocrGateOpen?.(); ocrGateOpen = null; };
-  visualWarmup = import("./visual-scan.js?v=34").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=35").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -3934,6 +3963,6 @@ bindSettings(); renderList(); renderSessionBar(); renderLast(); renderAccount();
 if (!sb) route();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
 window.__cs = { // debug helpers
-  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, getEngine, readCodeArea, askVisualCard, askVersion, replayVisualSession, get rec() { return rec; }, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
+  binderCards, binderReadCard, scanBinderPages, setCam(c) { cam = c; }, useScanner(s) { visualScanner = s; engineP = null; }, /* tests: replays use their own scanner, the code reader follows it */ getEngine, readCodeArea, askVisualCard, askVersion, replayVisualSession, get rec() { return rec; }, enhance, turnedStrip, readCodeStrip, replayFrame, passcodeIn, byPasscode, matchAll, matchManual, matchRiftbound, matchOnePiece, matchPokemon, pickByName, readOnePieceLang, guideInVideo, get EXTRA() { return EXTRA; }, makeItem, get RB() { return RB; }, buildCsv, grab, detectText, recognize, readCodes, celebrate, get items() { return items; }, get DATA() { return DATA; },
   async testStream(s) { stream = s; video.srcObject = s; await video.play(); await getEngine(); scanning = wantScan = true; reads = []; changed = true; loop(); },
 };

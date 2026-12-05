@@ -214,9 +214,36 @@ function search(v) {
   return top;
 }
 
+/* The app's code reader through this engine (WebGPU build only): no second ONNX Runtime in the page. Measured on
+   the iPhone: the text finder (det) 76 ms on the graphics chip against 115 ms on the processor, the line reader
+   (rec) 39 ms on the processor against 54 on the graphics chip; so det on WebGPU, rec on the processor (wasm).
+   Sessions made at the first use. */
+let baseUrl = "", ocrSessions = null;
+async function ocrSession(model) {
+  if (!ocrSessions) {
+    const mk = (f, ep) => ort.InferenceSession.create(baseUrl + "vendor/paddle/" + f, { executionProviders: ep, graphOptimizationLevel: "all" });
+    ocrSessions = (async () => { const det = await mk("det.onnx", EP); return { det, rec: await mk("rec.onnx", ["wasm"]) }; })();
+    ocrSessions.catch(() => { ocrSessions = null; });
+  }
+  return (await ocrSessions)[model];
+}
+
 self.onmessage = async ({ data }) => {
+  if (data.type === "ocr") {
+    // own answer type: an error here sends the app back to its own code reader, it does not stop the scanner
+    try {
+      const s = await ocrSession(data.model);
+      const out = await s.run({ [s.inputNames[0]]: new ort.Tensor("float32", data.data, data.dims) });
+      const t = out[s.outputNames[0]], res = new Float32Array(t.data);
+      self.postMessage({ type: "ocr", data: res, dims: t.dims }, [res.buffer]);
+    } catch (error) {
+      self.postMessage({ type: "ocr-error", message: String(error && error.message || error) });
+    }
+    return;
+  }
   try {
     if (data.type === "init") {
+      baseUrl = data.base;
       await init(data.base);
       self.postMessage({ type: "ready", memMB: memMB(), gpuMB: gpuMB(), opt: [...OPT].join(","), build: GPU ? (JSPI ? "jspi" : "asyncify") : "wasm" });
       return;
