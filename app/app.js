@@ -994,7 +994,7 @@ function warmVisualScanner() {
     setTimeout(() => ocrGateOpen?.(), 30_000);
   }
   const openGate = () => { ocrGateOpen?.(); ocrGateOpen = null; };
-  visualWarmup = import("./visual-scan.js?v=33").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=34").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);

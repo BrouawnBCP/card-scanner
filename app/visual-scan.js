@@ -13,7 +13,7 @@ let keysOfCard = null;    // card index -> its set-code keys (built once from th
 const CONFUSED = new Set(["O0", "Q0", "D0", "U0", "I1", "L1", "J1", "T7", "Z2", "S5", "B8", "G6", "A4", "EF", "IL", "OQ", "OD", "CG"].flatMap((p) => [p, p[1] + p[0]]));
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
-export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true, after = null } = {}) {
+export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true, after = null, stripOf3 = 1 } = {}) {
   // One engine at a time: where the browser has WebGPU, the graphics chip one (iPhone 16e: ready in ~4 s, then
   // ~0.1 s a frame), started once `after` (the app's code reader) is loaded; the ordinary one only if WebGPU fails.
   // Both at once, with the camera and the code reader loading too, used too much memory: iOS closed the page.
@@ -179,9 +179,12 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       if (!area) return { handled: false };
       const t2 = performance.now();
       // two ways to read the code: the app's own code strip (full camera resolution) on the card found, and the
-      // straightened area under the artwork. On 44 recorded frames the strip read 15 codes, the area 7 (all
-      // also read by the strip), so the strip runs 2 frames out of 3.
-      const res = readStrip && ++attempt % 3 !== 0
+      // straightened area under the artwork. The area is faster (iPhone: 127 ms against 210) and, with the
+      // matching against the candidate cards, reads as many codes: on 5 recorded sessions (240 frames) the strip
+      // 1 frame out of 3 reads the same 23 codes as 2 out of 3, none later, with 19 % less reading time; without
+      // the strip at all, the iPhone lost a code (EEN-FR023), so it stays as a safety net.
+      // stripOf3: frames out of 3 read with the strip (the others: the straightened area)
+      const res = readStrip && ++attempt % 3 >= 3 - stripOf3
         ? (await readStrip({ x, y, w, h })) || { lines: [], matches: [] }
         : await readArea(area);
       const ocrMs = Math.round(performance.now() - t2);
