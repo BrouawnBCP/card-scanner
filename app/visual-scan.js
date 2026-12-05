@@ -175,11 +175,9 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
         return { handled: true, confirmed: null, code: null, card: candidates[0], candidates, sure: false, best, source: video,
           rect: { x, y, w, h }, quad: points, times: { pose: result.poseMs, embed: result.embedMs, ocr: 0, total: Math.round(performance.now() - atMs) } };
       }
-      record("visual-stage", { stage: "découpe de la zone du code" });
       const area = codeArea(points, video);
       if (!area) return { handled: false };
       const t2 = performance.now();
-      record("visual-stage", { stage: readStrip && (attempt + 1) % 3 !== 0 ? "lecture du code (bande)" : "lecture du code (zone redressée)" });
       // two ways to read the code: the app's own code strip (full camera resolution) on the card found, and the
       // straightened area under the artwork. On 44 recorded frames the strip read 15 codes, the area 7 (all
       // also read by the strip), so the strip runs 2 frames out of 3.
@@ -187,7 +185,6 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
         ? (await readStrip({ x, y, w, h })) || { lines: [], matches: [] }
         : await readArea(area);
       const ocrMs = Math.round(performance.now() - t2);
-      record("visual-stage", { stage: "comparaison du code lu" });
       // only real prints of a candidate card count
       let codes = [...new Set(res.matches.filter((m) => m.region && prints[m.key]?.some((row) => candidates.includes(row[0]))).map((m) => m.code))];
       // no exact read: compare what was read with the codes of the candidate cards only (a few dozen), one

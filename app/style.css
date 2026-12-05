@@ -714,5 +714,3 @@ body:has(#view-scan:not([hidden])) .toast{bottom:auto;top:calc(var(--safe-t) + 1
 .card-sess{display:flex;flex-wrap:wrap;gap:6px}
 .card-item .edit{border-top:0}
 
-/* test mode ?gpu-test=noblur: no frosted-glass blur (made by the graphics chip over the live video) */
-.gpu-noblur *,.gpu-noblur *::before,.gpu-noblur *::after{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}

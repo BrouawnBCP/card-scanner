@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=83">
+<link rel="stylesheet" href="style.css?v=84">
 <link rel="stylesheet" href="theme-galaxy.css?v=78">
 </head>
 <body>
@@ -431,16 +431,6 @@
       <label class="switch"><span>Prix de vente = prix moyen 1 jour</span><input type="checkbox" id="setPriceTrend"><i></i></label>
       <label class="switch"><span>Bip à chaque carte</span><input type="checkbox" id="setSound" checked><i></i></label>
       <label class="switch"><span>Mode diagnostic</span><input type="checkbox" id="setDebug"><i></i></label>
-      <label class="field">Test WebGPU (recharge l'app)
-        <select id="setGpuTest">
-          <option value="">Aucun (normal)</option>
-          <option value="noblur,nooutline,noocr">1 · Flou, contour et lecture du code coupés</option>
-          <option value="nooutline,noocr">2 · Flou réactivé</option>
-          <option value="noblur,noocr">3 · Contour réactivé</option>
-          <option value="noblur,nooutline">4 · Lecture du code réactivée</option>
-          <option value="noordinary">5 · Tout normal sauf la lecture ordinaire</option>
-        </select>
-      </label>
       <div class="export-dir" id="exportDirRow" hidden>
         <div><strong>Dossier des exports CSV</strong><span class="muted small" id="exportDirName">Pas encore choisi : il sera demandé au premier export.</span></div>
         <button class="btn small" type="button" id="exportDirBtn">Choisir</button>
@@ -537,6 +527,6 @@
 
 <script src="vendor/ort/ort.min.js"></script>
 <script src="vendor/supabase/supabase.js"></script>
-<script type="module" src="app.js?v=106"></script>
+<script type="module" src="app.js?v=107"></script>
 </body>
 </html>
