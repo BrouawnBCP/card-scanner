@@ -29,8 +29,11 @@ async function init(base) {
   // to the server, the 7 MB index itself is kept by the phone until its hash changes
   const metaP = fetch(base + "models/index-ygo.json", { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("index-ygo.json"); return r.json(); });
   const create = (f) => ort.InferenceSession.create(base + "models/" + f + V, { executionProviders: EP });
-  // WebGPU creates one session at a time ("another WebGPU EP inference session is being created")
-  const models = GPU ? create("card-pose.onnx").then(async (p) => [p, await create("card-embed-ygo.onnx")])
+  // WebGPU creates one session at a time ("another WebGPU EP inference session is being created");
+  // each step is told to the page: if the page is closed, the diagnostic says during which one
+  const step = (s) => { if (GPU) self.postMessage({ type: "step", step: s }); };
+  step("modèle des coins");
+  const models = GPU ? create("card-pose.onnx").then(async (p) => { step("modèle des empreintes"); return [p, await create("card-embed-ygo.onnx")]; })
     : Promise.all([create("card-pose.onnx"), create("card-embed-ygo.onnx")]);
   const [[p, e], meta, bin] = await Promise.all([
     models,
@@ -38,13 +41,16 @@ async function init(base) {
     metaP.then((m) => fetch(base + "models/index-ygo.bin?h=" + (m.hash || V.slice(3)))).then((r) => { if (!r.ok) throw new Error("index-ygo.bin"); return r.arrayBuffer(); }),
   ]);
   pose = p; embed = e; ids = meta.ids; dim = meta.dim;
+  step("index des cartes");
   const raw = new Uint16Array(bin), table = new Float32Array(65536);
   for (let i = 0; i < 65536; i++) table[i] = half(i);
   index = new Float32Array(raw.length);
   for (let i = 0; i < raw.length; i++) index[i] = table[raw[i]];
   if (GPU) {
     // the first run on the graphics chip prepares everything (seconds): done here, before any real frame
+    step("premier passage des coins");
     await pose.run({ image: new ort.Tensor("float32", poseBuf, [1, 3, POSE, POSE]) });
+    step("premier passage des empreintes");
     await embed.run({ image: new ort.Tensor("float32", embBuf, [1, 3, EMB, EMB]) });
   }
 }

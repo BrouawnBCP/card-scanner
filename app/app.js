@@ -943,10 +943,16 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 /* WebGPU crash guard: "cs-gpu-live" is set while the WebGPU engine runs and removed when the scanner is released
    or the app goes to the background. Still there when the app starts: the page died while it ran (iOS closes a
    page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
-const GPU_ENGINE = "6";
-if (store.get("cs-gpu-live", null)) { store.set("cs-gpu-off", GPU_ENGINE); localStorage.removeItem("cs-gpu-live"); }
+const GPU_ENGINE = "7";
+// "cs-gpu-step": the WebGPU engine's current step (preparation, then frames), shown in the diagnostic after a crash
+if (store.get("cs-gpu-live", null)) {
+  store.set("cs-gpu-off", GPU_ENGINE); store.set("cs-gpu-crash", store.get("cs-gpu-step", "?"));
+  localStorage.removeItem("cs-gpu-live");
+}
 const gpuAllowed = () => store.get("cs-gpu-off", "") !== GPU_ENGINE;
 const gpuLive = (on) => { if (on) store.set("cs-gpu-live", Date.now()); else localStorage.removeItem("cs-gpu-live"); };
+const gpuStep = (s) => store.set("cs-gpu-step", s);
+let gpuFrames = 0;
 addEventListener("pagehide", () => gpuLive(false));
 const VISUAL_KEEP_MS = 5 * 60_000, VISUAL_MIN_FRAME_MS = 200;
 let visualFrameAt = 0;
@@ -968,12 +974,16 @@ function warmVisualScanner() {
   if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
   if (visualWarmup) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=28").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=29").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
       // marked from the start of its preparation: that is when the page used to close
       if ((type === "visual-gpu-start" || type === "visual-gpu") && generation === visualGeneration) gpuLive(true);
+      if (type === "visual-gpu-start") { gpuFrames = 0; gpuStep("chargement du moteur WebGPU"); }
+      if (type === "visual-gpu-step") gpuStep(details.step);
+      if (type === "visual-gpu") gpuStep("prêt, aucune image analysée");
+      if (type === "visual-frame" && visualScanner?.engine === "gpu" && (++gpuFrames <= 3 || gpuFrames % 10 === 0)) gpuStep(`après ${gpuFrames} image${gpuFrames > 1 ? "s" : ""} analysée${gpuFrames > 1 ? "s" : ""}`);
       if (type === "visual-gpu-failed") gpuLive(false);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
     }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed(), after: getEngine() });
@@ -1079,7 +1089,7 @@ async function scanVisualCard() {
     if (settings.debug && result.times) {
       const t = result.times, [en, fr] = result.card != null ? DATA.cards[result.card] : [];
       $("debug").hidden = false;
-      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : gpuAllowed() ? "processeur" : "processeur, WebGPU coupé après un plantage"})\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
+      $("debugText").textContent = `Image : ${fr || en || "—"} (score ${result.best?.toFixed(2)}${result.sure ? ", sûr" : ""})\nCoins ${t.pose} ms · empreinte ${t.embed} ms · code ${t.ocr} ms · total ${t.total} ms (${visualScanner?.engine === "gpu" ? "WebGPU" : gpuAllowed() ? "processeur" : `processeur, WebGPU coupé après un plantage pendant : ${store.get("cs-gpu-crash", "?")}`})\nCode lu : ${result.confirmed || "—"} · vidéo ${cam.videoWidth}×${cam.videoHeight}`;
     }
     drawCardOutline(result.handled ? result.quad : null, result.confirmed || visual.done === result.card);
     if (!result.handled) {

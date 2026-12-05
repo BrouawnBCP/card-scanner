@@ -18,7 +18,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   // ~0.1 s a frame), started once `after` (the app's code reader) is loaded; the ordinary one only if WebGPU fails.
   // Both at once, with the camera and the code reader loading too, used too much memory: iOS closed the page.
   // Until an engine is ready the app reads codes its usual way.
-  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=6${gpu ? "&gpu=1" : ""}`, import.meta.url);
+  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=7${gpu ? "&gpu=1" : ""}`, import.meta.url);
   let worker = null, usingGpu = false;
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
@@ -41,6 +41,7 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   function listen(w) {
     w.onmessage = ({ data }) => {
       if (data.type === "error") onFail(data.message);
+      else if (data.type === "step") record("visual-gpu-step", { step: data.step });
       else pending?.(data);
     };
     w.onerror = (event) => onFail(event.message || "Erreur du worker");
