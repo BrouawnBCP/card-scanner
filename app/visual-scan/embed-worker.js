@@ -32,7 +32,12 @@ if (self.GPUDevice) {
 }
 const gpuMB = () => Math.round(gpuBytes / 1048576);
 const memMB = () => Math.round(wasmMems.reduce((s, m) => s + m.buffer.byteLength, 0) / 1048576);
-importScripts(GPU ? "../vendor/ort-1.31/ort.webgpu.min.js" : "../vendor/ort-1.31/ort.wasm.min.js");
+// WebGPU build: the JSPI one where the browser has it (iPhone Safari 27, Chrome). Measured on the iPhone: the
+// "asyncify" build (27 MB of WebAssembly) made Safari's page memory jump by ~1.7 GB while compiling it, and iOS
+// closed the page at 2 GB; the JSPI build (17 MB) adds ~230 MB and runs faster (65 ms a passage instead of 74).
+// ?opt=asyncify forces the old one (comparisons).
+const JSPI = GPU && typeof WebAssembly.Suspending === "function" && !new URLSearchParams(self.location.search).get("opt")?.includes("asyncify");
+importScripts(!GPU ? "../vendor/ort-1.31/ort.wasm.min.js" : JSPI ? "../vendor/ort-1.31/ort.jspi.min.js" : "../vendor/ort-1.31/ort.webgpu.min.js");
 ort.env.wasm.wasmPaths = new URL("../vendor/ort-1.31/", self.location.href).href;
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 const EP = GPU ? ["webgpu"] : ["wasm"];
@@ -213,7 +218,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "init") {
       await init(data.base);
-      self.postMessage({ type: "ready", memMB: memMB(), gpuMB: gpuMB(), opt: [...OPT].join(",") });
+      self.postMessage({ type: "ready", memMB: memMB(), gpuMB: gpuMB(), opt: [...OPT].join(","), build: GPU ? (JSPI ? "jspi" : "asyncify") : "wasm" });
       return;
     }
     const { pixels, width: W, height: H } = data;

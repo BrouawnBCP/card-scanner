@@ -947,7 +947,7 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 /* WebGPU crash guard: "cs-gpu-live" is set while the WebGPU engine runs and removed when the scanner is released
    or the app goes to the background. Still there when the app starts: the page died while it ran (iOS closes a
    page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
-const GPU_ENGINE = "10";
+const GPU_ENGINE = "11";
 // "cs-gpu-step": the WebGPU engine's current step (preparation, then frames), shown in the diagnostic after a crash
 // Test mode (diagnostic): ?gpu-test=noblur,nooutline,noocr turns parts of the app off and always tries WebGPU
 // (the crash guard is ignored), to find which part of the app makes iOS close the page while WebGPU runs.
@@ -988,7 +988,7 @@ function warmVisualScanner() {
   if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
   if (visualWarmup) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=31").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=32").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     const noRead = async () => ({ lines: [], matches: [] }); // test mode "noocr": no code reading at all
     visualScanner = createVisualScanner(GPU_TEST.has("noocr") ? noRead : readCodeArea, (type, details) => {
