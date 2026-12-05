@@ -943,7 +943,7 @@ let visualScanner, visualWarmup, visualGeneration = 0, visualEngaged = false, vi
 /* WebGPU crash guard: "cs-gpu-live" is set while the WebGPU engine runs and removed when the scanner is released
    or the app goes to the background. Still there when the app starts: the page died while it ran (iOS closes a
    page using too much memory), so this phone stays on the ordinary engine until the next engine version. */
-const GPU_ENGINE = "5";
+const GPU_ENGINE = "6";
 if (store.get("cs-gpu-live", null)) { store.set("cs-gpu-off", GPU_ENGINE); localStorage.removeItem("cs-gpu-live"); }
 const gpuAllowed = () => store.get("cs-gpu-off", "") !== GPU_ENGINE;
 const gpuLive = (on) => { if (on) store.set("cs-gpu-live", Date.now()); else localStorage.removeItem("cs-gpu-live"); };
@@ -968,13 +968,15 @@ function warmVisualScanner() {
   if (visualIdleTimer) { clearTimeout(visualIdleTimer); visualIdleTimer = null; visualScanner?.reset?.(); }
   if (visualWarmup) return;
   const generation = visualGeneration;
-  visualWarmup = import("./visual-scan.js?v=27").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=28").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
-      if (type === "visual-gpu" && generation === visualGeneration) gpuLive(true);
+      // marked from the start of its preparation: that is when the page used to close
+      if ((type === "visual-gpu-start" || type === "visual-gpu") && generation === visualGeneration) gpuLive(true);
+      if (type === "visual-gpu-failed") gpuLive(false);
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed() });
+    }, { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed(), after: getEngine() });
   }).catch((error) => { if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
 

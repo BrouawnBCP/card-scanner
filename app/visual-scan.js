@@ -13,12 +13,13 @@ let keysOfCard = null;    // card index -> its set-code keys (built once from th
 const CONFUSED = new Set(["O0", "Q0", "D0", "U0", "I1", "L1", "J1", "T7", "Z2", "S5", "B8", "G6", "A4", "EF", "IL", "OQ", "OD", "CG"].flatMap((p) => [p, p[1] + p[0]]));
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
-export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true } = {}) {
-  // two engines: the ordinary one (ready in ~2 s, used at once) and, where the browser has WebGPU, the graphics
-  // chip one, prepared in the background (~7 s on an iPhone 16e) and swapped in between two frames once ready.
-  // If WebGPU fails, the ordinary engine simply stays.
-  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=5${gpu ? "&gpu=1" : ""}`, import.meta.url);
-  let worker = new Worker(workerUrl(false)), gpuWorker = null, gpuReady = false, usingGpu = false;
+export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true, after = null } = {}) {
+  // One engine at a time: where the browser has WebGPU, the graphics chip one (iPhone 16e: ready in ~4 s, then
+  // ~0.1 s a frame), started once `after` (the app's code reader) is loaded; the ordinary one only if WebGPU fails.
+  // Both at once, with the camera and the code reader loading too, used too much memory: iOS closed the page.
+  // Until an engine is ready the app reads codes its usual way.
+  const workerUrl = (gpu) => new URL(`./visual-scan/embed-worker.js?v=6${gpu ? "&gpu=1" : ""}`, import.meta.url);
+  let worker = null, usingGpu = false;
   const evidence = new CodeEvidence(true);
   const native = document.createElement("canvas");
   const small = document.createElement("canvas");
@@ -31,47 +32,24 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
   function stop(reason) {
     if (stopped) return;
     stopped = true;
-    worker.terminate(); gpuWorker?.terminate(); gpuWorker = null;
+    worker?.terminate();
     pending?.(null);
     if (reason) record("visual-error", { reason });
   }
+  // what a worker error does: stops the scanner, except while WebGPU is being prepared (then: ordinary engine)
+  let onFail = stop;
   function listen(w) {
     w.onmessage = ({ data }) => {
-      if (data.type === "error") stop(data.message);
+      if (data.type === "error") onFail(data.message);
       else pending?.(data);
     };
-    w.onerror = (event) => stop(event.message || "Erreur du worker");
-  }
-  listen(worker);
-
-  if (gpu && typeof navigator !== "undefined" && navigator.gpu) {
-    const g = new Worker(workerUrl(true));
-    gpuWorker = g;
-    const t0 = performance.now();
-    const fail = (reason) => { if (gpuWorker === g) { g.terminate(); gpuWorker = null; record("visual-gpu-failed", { reason }); } };
-    const timeout = setTimeout(() => fail("délai dépassé"), 60_000);
-    g.onerror = (event) => { clearTimeout(timeout); fail(event.message || "erreur"); };
-    g.onmessage = ({ data }) => {
-      clearTimeout(timeout);
-      if (data.type !== "ready") return fail(data.message || data.type);
-      if (gpuWorker === g && !stopped) { gpuReady = true; record("visual-gpu-ready", { ms: Math.round(performance.now() - t0) }); }
-    };
-    g.postMessage({ type: "init", base: new URL("./", import.meta.url).href });
-  }
-  /** Between two frames: the ordinary engine is replaced by the WebGPU one once it is prepared. */
-  function swapToGpu() {
-    if (!gpuReady || !gpuWorker || pending) return;
-    worker.terminate();
-    worker = gpuWorker; gpuWorker = null; gpuReady = false; usingGpu = true;
-    listen(worker);
-    initialized = true;
-    record("visual-gpu");
+    w.onerror = (event) => onFail(event.message || "Erreur du worker");
   }
 
-  function request(data, transfer = []) {
-    if (stopped) return Promise.resolve(null);
+  function request(data, transfer = [], ms = 20_000) {
+    if (stopped || !worker) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const timeout = setTimeout(() => stop(`Délai dépassé : ${data.type}`), 20_000);
+      const timeout = setTimeout(() => onFail(`Délai dépassé : ${data.type}`), ms);
       pending = (result) => { clearTimeout(timeout); pending = null; resolve(result); };
       worker.postMessage(data, transfer);
     });
@@ -79,10 +57,27 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
 
   let initialized = false;
   const base = new URL("./", import.meta.url).href;
-  request({ type: "init", base })
-    .then((result) => {
-      if (result && !stopped) { initialized = true; record("visual-ready"); } else stop();
-    }).catch((error) => stop(String(error)));
+  (async () => {
+    if (gpu && typeof navigator !== "undefined" && navigator.gpu) {
+      await Promise.resolve(after).catch(() => {});
+      if (stopped) return;
+      const t0 = performance.now();
+      onFail = (reason) => { record("visual-gpu-failed", { reason }); const w = worker; worker = null; w?.terminate(); pending?.(null); };
+      record("visual-gpu-start");
+      worker = new Worker(workerUrl(true)); listen(worker);
+      const ready = await request({ type: "init", base }, [], 60_000);
+      if (stopped) return;
+      if (ready) {
+        onFail = stop; usingGpu = true; initialized = true;
+        record("visual-gpu-ready", { ms: Math.round(performance.now() - t0) }); record("visual-gpu"); record("visual-ready");
+        return;
+      }
+    }
+    onFail = stop;
+    worker = new Worker(workerUrl(false)); listen(worker);
+    const ready = await request({ type: "init", base });
+    if (ready && !stopped) { initialized = true; record("visual-ready"); } else stop();
+  })().catch((error) => stop(String(error)));
 
   /** The part of the card around the set code (right, under the artwork), straightened, at full camera
       resolution. The corners found by the detector sit a little inside a Yu-Gi-Oh card, so the area is
@@ -133,7 +128,6 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
     /** Engine in use, for the diagnostic display: "gpu", "cpu" or "" (not ready). */
     get engine() { return stopped || !initialized ? "" : usingGpu ? "gpu" : "cpu"; },
     async read(video) {
-      swapToGpu();
       if (!initialized || stopped || video.readyState < 2) return { handled: false };
       const width = video.videoWidth, height = video.videoHeight;
       if (!width || !height) return { handled: false };
