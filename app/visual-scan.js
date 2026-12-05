@@ -13,7 +13,7 @@ let keysOfCard = null;    // card index -> its set-code keys (built once from th
 const CONFUSED = new Set(["O0", "Q0", "D0", "U0", "I1", "L1", "J1", "T7", "Z2", "S5", "B8", "G6", "A4", "EF", "IL", "OQ", "OD", "CG"].flatMap((p) => [p, p[1] + p[0]]));
 
 /** readArea(canvas) = the app's set-code reader on an area (text finder + recognition): { lines, matches }. */
-export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true, after = null, stripOf3 = 1, game = "ygo", readCode = game === "ygo" } = {}) {
+export function createVisualScanner(readArea, record = () => {}, { prints, cards, debug, readStrip, gpu = true, after = null, stripOf3 = 1, game = "ygo", readCode = game === "ygo", minScore = MIN_SCORE } = {}) {
   // One engine at a time: where the browser has WebGPU, the graphics chip one (iPhone 16e: ready in ~4 s, then
   // ~0.1 s a frame), started once `after` (the app's code reader) is loaded; the ordinary one only if WebGPU fails.
   // Both at once, with the camera and the code reader loading too, used too much memory: iOS closed the page.
@@ -175,7 +175,8 @@ export function createVisualScanner(readArea, record = () => {}, { prints, cards
       const side = (a, b) => Math.hypot(pts[a][0] - pts[b][0], pts[a][1] - pts[b][1]);
       const qw = (side(0, 1) + side(3, 2)) / 2, qh = (side(0, 3) + side(1, 2)) / 2;
       const cardLike = qh > 0 && qw / qh > 0.55 && qw / qh < 0.95 && qh > 0.2 * Math.max(width, height);
-      if (best < MIN_SCORE || !cardLike) {
+      // minScore: below, no known card in front of the camera (per game: Riftbound's smaller index needs more)
+      if (best < minScore || !cardLike) {
         absentSince ??= atMs;
         const released = atMs - absentSince >= 2000;
         if (released) lastCode = null;

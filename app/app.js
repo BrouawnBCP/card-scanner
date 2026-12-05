@@ -1024,7 +1024,7 @@ function warmVisualScanner() {
     setTimeout(() => ocrGateOpen?.(), 30_000);
   }
   const openGate = () => { ocrGateOpen?.(); ocrGateOpen = null; };
-  visualWarmup = import("./visual-scan.js?v=36").then(({ createVisualScanner }) => {
+  visualWarmup = import("./visual-scan.js?v=37").then(({ createVisualScanner }) => {
     if (generation !== visualGeneration) return;
     visualScanner = createVisualScanner(readCodeArea, (type, details) => {
       if (type === "visual-error" && generation === visualGeneration) console.warn("Scanner par l'image indisponible", details);
@@ -1036,7 +1036,7 @@ function warmVisualScanner() {
       if (type === "visual-gpu-failed") gpuLive(false);
       if (type === "visual-gpu-ready" || type === "visual-gpu-failed" || type === "visual-ready" || type === "visual-error") openGate();
       if (window.__visualLog) window.__visualLog.push({ type, ...details });
-    }, game === "rb" ? { game: "rb", prints: RB.prints, cards: RB.cards, gpu: gpuAllowed() }
+    }, game === "rb" ? { game: "rb", prints: RB.prints, cards: RB.cards, gpu: gpuAllowed(), minScore: RB_MIN_SCORE }
       : { prints: DATA.prints, cards: DATA.cards, readStrip: visualStrip, gpu: gpuAllowed() });
   }).catch((error) => { openGate(); if (generation === visualGeneration) console.warn("Secours visuel indisponible", error); });
 }
@@ -1090,6 +1090,9 @@ function commitVisualGuess(card, scanner, scanSession) {
    the card is added once recognised "sure" on two frames in a row. Reprints sharing the artwork (same name)
    take the print of the "Édition" setting, marked "Éd ?". Unsure, card too tilted (corners lost) or not in the
    index: false, and the ordinary code reading runs as before. */
+// Riftbound recording (iPhone, 2026-12-05): real cards scored 0.71–0.96, the background without a card 0.45–0.56
+// (and once "sure" at 0.53: a card added from the table). Below 0.65: no card (no outline, the code reading runs).
+const RB_MIN_SCORE = 0.65;
 const rbKeyOf = new Map(); // card index -> its print key ("UNL-131")
 function rbKey(card) {
   if (!rbKeyOf.size) for (const [k, rows] of Object.entries(RB.prints)) for (const r of rows) if (!rbKeyOf.has(r[0])) rbKeyOf.set(r[0], k);
