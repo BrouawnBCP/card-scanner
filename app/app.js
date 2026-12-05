@@ -16,7 +16,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
 };
-const settings = Object.assign({ cond: "NM", lang: "French", edition: "newest", comment: "", priceTrend: false, cmImg: false, sound: true, debug: false, torch: false, gem: 5 }, store.get("cs-settings", {}));
+const settings = Object.assign({ cond: "NM", lang: "French", edition: "newest", comment: "", priceTrend: false, sound: true, debug: false, torch: false, gem: 5 }, store.get("cs-settings", {}));
 
 /* ----- sessions: one list per scanning session ----- */
 function newSession(itemsIn = []) {
@@ -256,14 +256,12 @@ function versionLabels(row) {
 }
 /** Version still to choose (the export then uses the default edition setting). */
 const versionTodo = (it) => !(typeof it.cm === "number" && it.cm) && !!versionRow(it);
-/** Cardmarket picture of one version (alternate artworks are told apart at a glance); nothing if it fails. */
-const verImg = (it, id) => `<img class="ver-img" src="${esc(cmImgUrl(it.prefix, id))}" alt="" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`;
 function versionChips(it) {
   const row = versionRow(it); if (!row) return "";
   const labels = versionLabels(row);
   return `${versionTodo(it) ? `<span class="ask">Quelle version ?</span>` : ""}<div class="chips">${row[3].map((id, i) => {
     const p = cmPrice(id);
-    return `<button class="chip ver-chip ${it.cm === id ? "on" : ""}" data-ver="${id}">${verImg(it, id)}${esc(labels[i])}${p ? ` · ${esc(pricePlain(p))}` : ""}</button>`;
+    return `<button class="chip ${it.cm === id ? "on" : ""}" data-ver="${id}">${esc(labels[i])}${p ? ` · ${esc(pricePlain(p))}` : ""}</button>`;
   }).join("")}</div>`;
 }
 let scanFoil = false; // Riftbound scan button "Foil": off by default, on = scanned cards count as Foil
@@ -2256,7 +2254,7 @@ function rbImg(it) {
   const c = e && D.cards[e[0]];
   return c && c[2] ? GAMES[g].img(D.img + c[2]) : "";
 }
-const thumb = (it, big = false, exact = false) => {
+const thumb = (it, big = false) => {
   const ph = itemPhoto(it);
   if (isSealed(it)) {
     if (!SEALED[gameOf(it)]) ensureSealed(gameOf(it)); // prices of the products
@@ -2267,17 +2265,9 @@ const thumb = (it, big = false, exact = false) => {
   // print chosen by default (artwork recognised, code unread): to check
   const edq = it.edGuess || versionTodo(it) ? `<span class="rar r-q ed-q" title="Édition à vérifier">Éd ?</span>` : "";
   if (ph) return `<span class="thumb ${big ? "lg" : ""} has-photo"><img src="${blobUrl(ph)}" alt="">${rarBadge(it.rarity)}${edq}<span class="cam-badge">${ico("camera")}${it.photos.length > 1 ? it.photos.length : ""}</span></span>`;
-  const id = cardImgId(it), own = id ? `img/${id}.webp` : "";
-  // Cardmarket picture of the exact print (card page, or the list when the setting is on); the artwork thumbnail
-  // when it cannot be loaded
-  const cm = (exact || settings.cmImg) && typeof it.cm === "number" ? cmImgUrl(it.prefix, it.cm) : "";
-  const src = cm || own;
-  return `<span class="thumb ${big ? "lg" : ""}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="${cm && own ? `this.onerror=()=>this.remove();this.src='${own}'` : "this.remove()"}">` : ""}${rarBadge(it.rarity)}${edq}</span>`;
+  const id = cardImgId(it);
+  return `<span class="thumb ${big ? "lg" : ""}">${id ? `<img src="img/${id}.webp" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ""}${rarBadge(it.rarity)}${edq}</span>`;
 };
-/** Cardmarket product picture: product-images.s3.cardmarket.com/5/<expansion>/<id>/<id>.jpg. The expansion is the
-    set code's prefix (INCH-EN016 -> INCH) for the prints linked by the Cardmarket catalogue; a wrong guess just
-    fails to load. Loaded by the phone, one picture at a time, only where it is shown (never while scanning). */
-const cmImgUrl = (prefix, id) => (prefix && id ? `https://product-images.s3.cardmarket.com/5/${encodeURIComponent(prefix)}/${id}/${id}.jpg` : "");
 
 function renderLast() {
   const box = $("last");
@@ -2548,8 +2538,7 @@ function editPanel(it) {
   return `<div class="edit">
     ${it.cands.length > 1 ? `<label class="full">Rareté<select data-f="rarity">${it.rarity ? "" : `<option value="">À choisir…</option>`}${it.cands.map((c) => `<option ${c.rarity === it.rarity ? "selected" : ""}>${esc(c.rarity)}</option>`).join("")}</select></label>` : ""}
     ${(() => { const row = versionRow(it); if (!row) return ""; const l = versionLabels(row);
-      return `<div class="full ver-imgs">${row[3].map((id, i) => `<figure class="${it.cm === id ? "on" : ""}">${verImg(it, id)}<figcaption>${esc(l[i])}</figcaption></figure>`).join("")}</div>
-        <label class="full">Version<select data-f="ver">${versionTodo(it) ? `<option value="">À choisir…</option>` : ""}${row[3].map((id, i) => `<option value="${id}" ${it.cm === id ? "selected" : ""}>${esc(l[i])}${cmPrice(id) ? ` · ${esc(pricePlain(cmPrice(id)))}` : ""}</option>`).join("")}</select></label>`; })()}
+      return `<label class="full">Version<select data-f="ver">${versionTodo(it) ? `<option value="">À choisir…</option>` : ""}${row[3].map((id, i) => `<option value="${id}" ${it.cm === id ? "selected" : ""}>${esc(l[i])}${cmPrice(id) ? ` · ${esc(pricePlain(cmPrice(id)))}` : ""}</option>`).join("")}</select></label>`; })()}
     <label>État<select data-f="condition">${COND.map((c) => `<option ${c === it.condition ? "selected" : ""}>${c}</option>`).join("")}</select></label>
     <label>Langue<select data-f="lang">${LANGS.map((l) => `<option value="${l}" ${l === it.lang ? "selected" : ""}>${LANG_SHORT[l]}</option>`).join("")}</select></label>
     <label>Prix de vente<input data-f="price" inputmode="decimal" placeholder="€" value="${esc(it.price)}"></label>
@@ -2668,7 +2657,7 @@ function renderCardPage() {
   const total = copies.reduce((n, x) => n + x.it.qty, 0);
   $("cardPage").innerHTML = `
     <div class="card-hero">
-      ${thumb(it, true, true)}
+      ${thumb(it, true)}
       <div class="card-hero-txt">
         <h1 class="card-name">${esc(it.nameFR)}</h1>
         <span class="meta">${metaHtml(it)}</span>
@@ -3113,12 +3102,12 @@ function bindSettings() {
   $("setGem").value = settings.gem;
   const save = () => {
     const gem = Math.max(0, Number(String($("setGem").value).replace(",", ".")) || 0);
-    Object.assign(settings, { cond: $("setCond").value, lang: $("setLang").value, edition: $("setEdition").value, comment: $("setComment").value.trim(), priceTrend: $("setPriceTrend").checked, sound: $("setSound").checked, debug: $("setDebug").checked, cmImg: $("setCmImg").checked, gem });
+    Object.assign(settings, { cond: $("setCond").value, lang: $("setLang").value, edition: $("setEdition").value, comment: $("setComment").value.trim(), priceTrend: $("setPriceTrend").checked, sound: $("setSound").checked, debug: $("setDebug").checked, gem });
     store.set("cs-settings", settings);
     if (!settings.debug) $("debug").hidden = true;
     renderList();
   };
-  ["setCond", "setLang", "setEdition", "setComment", "setPriceTrend", "setSound", "setDebug", "setCmImg", "setGem"].forEach((id) => $(id).addEventListener("change", save));
+  ["setCond", "setLang", "setEdition", "setComment", "setPriceTrend", "setSound", "setDebug", "setGem"].forEach((id) => $(id).addEventListener("change", save));
 }
 let clearArmed = 0;
 $("clearBtn").addEventListener("click", () => {
